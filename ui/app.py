@@ -510,12 +510,74 @@ class DownloadManagerApp(ctk.CTk):
 
         self.manager.on_tasks_changed = self._mark_dirty
 
+        import queue
+
+        self._ui_events: queue.Queue = queue.Queue()
+        self.bridge = None
+        self._bridge_status = "إضافة المتصفح: غير متصلة (المنفذ مشغول)"
+        try:
+            from downloader.bridge import BrowserBridge
+
+            self.bridge = BrowserBridge(on_add=self._on_browser_add)
+            self.bridge.start()
+            self._bridge_status = f"🔗 جاهز لاستقبال الروابط من المتصفح (المنفذ {self.bridge.port})"
+        except OSError:
+            pass
+
         self._build_ui()
         self._refresh_list()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.after(250, self._ui_tick)
         self.after(1200, self._clipboard_tick)
+
+    def _on_browser_add(self, payload: dict) -> None:
+        """Called from the bridge server thread when the extension sends a link."""
+
+        def _worker() -> None:
+            try:
+                headers = {str(k): str(v) for k, v in (payload.get("headers") or {}).items() if v}
+                task = self.manager.add_download(
+                    url=payload["url"],
+                    filename=payload.get("filename") or None,
+                    headers=headers,
+                    media_format=payload.get("media_format") or "best",
+                )
+                self._ui_events.put(("added", task.filename))
+            except Exception as exc:
+                self._ui_events.put(("error", f"{payload.get('url', '')}\n\n{exc}"))
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self._ui_events.put(("focus", None))
+
+    def _process_ui_events(self) -> None:
+        while not self._ui_events.empty():
+            kind, data = self._ui_events.get_nowait()
+            if kind == "focus":
+                self.deiconify()
+                self.lift()
+                self.attributes("-topmost", True)
+                self.after(300, lambda: self.attributes("-topmost", False))
+            elif kind == "added":
+                self.status_bar.configure(text=f"✅ تمت إضافة: {data}")
+            elif kind == "error":
+                messagebox.showerror("تعذر إضافة التحميل", data, parent=self)
+
+    def _open_extension_guide(self) -> None:
+        ext_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "browser_extension")
+        messagebox.showinfo(
+            "تثبيت إضافة المتصفح",
+            "لتثبيت الإضافة في Chrome أو Edge:\n\n"
+            "1. افتح صفحة الإضافات:  chrome://extensions  أو  edge://extensions\n"
+            "2. فعّل «وضع المطور» (Developer mode).\n"
+            "3. اضغط «تحميل إضافة غير مضغوطة» (Load unpacked).\n"
+            "4. اختر المجلد الذي سيفتح الآن: browser_extension\n\n"
+            "بعدها: كل تحميل من المتصفح يذهب تلقائياً للتطبيق، ويمكنك أيضاً\n"
+            "الضغط بزر الفأرة الأيمن على أي رابط أو فيديو ← «تحميل بمدير التحميل».",
+            parent=self,
+        )
+        if sys.platform == "win32" and os.path.isdir(ext_dir):
+            os.startfile(ext_dir)
 
     def _build_ui(self) -> None:
         self.grid_columnconfigure(0, weight=1)
@@ -558,6 +620,15 @@ class DownloadManagerApp(ctk.CTk):
             fg_color="#374151",
             command=lambda: SettingsDialog(self, self.manager),
         ).pack(side="right", padx=(6, 14), pady=10)
+
+        ctk.CTkButton(
+            toolbar,
+            text="🌐 إضافة المتصفح",
+            width=120,
+            fg_color="#7c3aed",
+            hover_color="#6d28d9",
+            command=self._open_extension_guide,
+        ).pack(side="right", padx=4, pady=10)
 
         self.clipboard_var = tk.BooleanVar(value=self.manager.settings.clipboard_monitor)
         ctk.CTkSwitch(
@@ -611,6 +682,7 @@ class DownloadManagerApp(ctk.CTk):
         self._dirty = True
 
     def _ui_tick(self) -> None:
+        self._process_ui_events()
         if self._dirty:
             self._dirty = False
             self._refresh_list()
@@ -691,7 +763,7 @@ class DownloadManagerApp(ctk.CTk):
             text=(
                 f"إجمالي المهام: {len(all_tasks)}  |  "
                 f"نشط: {len(active_tasks)}  |  "
-                f"السرعة الكلية: {format_speed(total_speed)}"
+                f"السرعة الكلية: {format_speed(total_speed)}  |  {self._bridge_status}"
             )
         )
 
@@ -706,5 +778,10 @@ class DownloadManagerApp(ctk.CTk):
         AddDownloadDialog(self, self.manager, initial_url=initial)
 
     def _on_close(self) -> None:
+        if self.bridge:
+            try:
+                self.bridge.stop()
+            except Exception:
+                pass
         self.manager.shutdown()
         self.destroy()
