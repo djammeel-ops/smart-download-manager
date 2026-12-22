@@ -44,7 +44,7 @@ class AddDownloadDialog(ctk.CTkToplevel):
         self.parent_app = parent
         self.manager = manager
         self.title("إضافة تحميل جديد")
-        self.geometry("580x500")
+        self.geometry("620x500")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -97,6 +97,14 @@ class AddDownloadDialog(ctk.CTkToplevel):
             self, variable=self.segments_var, values=["1", "2", "4", "8", "16"]
         )
         self.segments_menu.grid(row=5, column=1, sticky="w", padx=(8, 20), pady=6)
+
+        from downloader.media import MEDIA_FORMATS
+
+        self._format_labels = {label: key for key, label in MEDIA_FORMATS.items()}
+        self.quality_var = tk.StringVar(value=MEDIA_FORMATS["best"])
+        ctk.CTkOptionMenu(
+            self, variable=self.quality_var, values=list(MEDIA_FORMATS.values()), width=150
+        ).grid(row=5, column=1, columnspan=2, sticky="e", padx=(8, 20), pady=6)
 
         ctk.CTkLabel(
             self,
@@ -164,6 +172,23 @@ class AddDownloadDialog(ctk.CTkToplevel):
 
         def _worker() -> None:
             try:
+                from downloader.media import is_media_url, probe_media
+
+                if is_media_url(url):
+                    fmt = self._format_labels.get(self.quality_var.get(), "best")
+                    info = probe_media(url, fmt)
+                    size_str = format_bytes(info.estimated_size) if info.estimated_size else "حجم تقريبي غير معروف"
+
+                    def _apply_media() -> None:
+                        if not self.winfo_exists():
+                            return
+                        self.filename_var.set(info.filename)
+                        self.probe_status_var.set(f"🎬 فيديو: {info.title[:50]} | {size_str}")
+                        self.probe_btn.configure(state="normal")
+
+                    self.after(0, _apply_media)
+                    return
+
                 meta = self.manager.probe_url(url, custom_headers=custom_headers)
                 if meta.is_html_login:
                     self.after(
@@ -213,6 +238,7 @@ class AddDownloadDialog(ctk.CTkToplevel):
         save_dir = self.save_dir_var.get().strip() or self.manager.settings.default_save_dir
         filename = self.filename_var.get().strip() or None
         num_segments = int(self.segments_var.get())
+        media_format = self._format_labels.get(self.quality_var.get(), "best")
 
         self.start_btn.configure(state="disabled")
         self.probe_status_var.set("جاري إضافة التحميل...")
@@ -226,6 +252,7 @@ class AddDownloadDialog(ctk.CTkToplevel):
                     num_segments=num_segments,
                     start_immediately=start_immediately,
                     headers=custom_headers,
+                    media_format=media_format,
                 )
                 self.after(0, lambda: self.destroy() if self.winfo_exists() else None)
             except Exception as exc:

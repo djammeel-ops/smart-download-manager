@@ -66,6 +66,8 @@ class DownloadTask:
     completed_at: float | None = None
     speed_bps: float = 0.0
     headers: dict[str, str] = field(default_factory=dict)
+    kind: str = "file"  # "file" (direct HTTP) or "media" (video sites via yt-dlp)
+    media_format: str = "best"
 
     @property
     def file_path(self) -> str:
@@ -102,6 +104,8 @@ class DownloadTask:
             "created_at": self.created_at,
             "completed_at": self.completed_at,
             "headers": self.headers,
+            "kind": self.kind,
+            "media_format": self.media_format,
         }
 
     @classmethod
@@ -127,6 +131,8 @@ class DownloadTask:
             created_at=data.get("created_at", time.time()),
             completed_at=data.get("completed_at"),
             headers=dict(data.get("headers", {})),
+            kind=data.get("kind", "file"),
+            media_format=data.get("media_format", "best"),
         )
 
 

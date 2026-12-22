@@ -193,10 +193,33 @@ class DownloadManager:
         num_segments: int | None = None,
         start_immediately: bool = True,
         headers: dict[str, str] | None = None,
+        media_format: str = "best",
     ) -> DownloadTask:
         """Create a new download task and optionally queue it for execution."""
         target_dir = save_dir or self.settings.default_save_dir
         os.makedirs(target_dir, exist_ok=True)
+
+        from .media import is_media_url, probe_media
+
+        if is_media_url(url):
+            info = probe_media(url, media_format)
+            task = DownloadTask(
+                url=url,
+                save_dir=target_dir,
+                filename=sanitize_filename(filename) if filename else info.filename,
+                total_size=info.estimated_size,
+                num_segments=1,
+                status=DownloadStatus.QUEUED if start_immediately else DownloadStatus.PAUSED,
+                kind="media",
+                media_format=media_format,
+            )
+            with self._lock:
+                self._tasks[task.id] = task
+            self._save_state(force=True)
+            self._notify()
+            if start_immediately:
+                self._schedule_queue()
+            return task
 
         custom_headers = dict(headers) if headers else {}
         meta = self.probe_url(url, custom_headers=custom_headers)
@@ -292,7 +315,7 @@ class DownloadManager:
         runtime = _TaskRuntime()
         self._runtimes[task.id] = runtime
         thread = threading.Thread(
-            target=self._run_task,
+            target=self._run_media_task if task.kind == "media" else self._run_task,
             args=(task, runtime),
             name=f"dl-{task.id}",
             daemon=True,
@@ -469,6 +492,68 @@ class DownloadManager:
         finally:
             speed_stop.set()
             speed_thread.join(timeout=1.0)
+            with self._lock:
+                self._runtimes.pop(task.id, None)
+            self._save_state(force=True)
+            self._notify()
+            self._schedule_queue()
+
+    def _run_media_task(self, task: DownloadTask, runtime: _TaskRuntime) -> None:
+        """Download a video/audio page using yt-dlp with progress + pause/cancel support."""
+        import yt_dlp
+
+        from .media import build_ydl_options
+
+        class _Stop(Exception):
+            pass
+
+        last_notify = [0.0]
+
+        def hook(d: dict) -> None:
+            if runtime.stop_event.is_set():
+                raise _Stop()
+            if d.get("status") == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                if total:
+                    task.total_size = int(total)
+                task.downloaded_size = int(d.get("downloaded_bytes") or 0)
+                task.speed_bps = float(d.get("speed") or 0.0)
+                fname = d.get("filename")
+                if fname and task.filename in ("", "video"):
+                    task.filename = os.path.basename(fname)
+                now = time.monotonic()
+                if now - last_notify[0] > 0.3:
+                    last_notify[0] = now
+                    self._save_state()
+                    self._notify()
+
+        opts = build_ydl_options(task.save_dir, task.media_format)
+        opts["progress_hooks"] = [hook]
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(task.url, download=True)
+                final_path = None
+                for rd in info.get("requested_downloads") or []:
+                    final_path = rd.get("filepath") or final_path
+                if final_path:
+                    task.filename = os.path.basename(final_path)
+                    if os.path.exists(final_path):
+                        task.total_size = os.path.getsize(final_path)
+                        task.downloaded_size = task.total_size
+            task.status = DownloadStatus.COMPLETED
+            task.completed_at = time.time()
+        except Exception as exc:
+            if runtime.cancel_requested:
+                task.status = DownloadStatus.CANCELLED
+            elif runtime.pause_requested or isinstance(exc, _Stop) or "_Stop" in repr(exc):
+                task.status = DownloadStatus.PAUSED
+            else:
+                task.status = DownloadStatus.FAILED
+                msg = str(exc)
+                task.error_message = msg.replace("ERROR: ", "")[:200]
+        finally:
+            task.speed_bps = 0.0
             with self._lock:
                 self._runtimes.pop(task.id, None)
             self._save_state(force=True)
