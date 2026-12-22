@@ -1,0 +1,683 @@
+"""Modern CustomTkinter desktop UI for the download manager."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox
+import customtkinter as ctk
+
+from downloader.engine import DownloadManager
+from downloader.models import AppSettings, DownloadStatus, DownloadTask
+from downloader.utils import (
+    format_bytes,
+    format_eta,
+    format_speed,
+    is_valid_http_url,
+    parse_curl_or_headers,
+)
+
+
+STATUS_LABELS: dict[DownloadStatus, tuple[str, str]] = {
+    DownloadStatus.DOWNLOADING: ("جاري التحميل", "#1f6aa5"),
+    DownloadStatus.QUEUED: ("في الانتظار", "#d97706"),
+    DownloadStatus.PAUSED: ("متوقف مؤقتاً", "#6b7280"),
+    DownloadStatus.COMPLETED: ("مكتمل", "#16a34a"),
+    DownloadStatus.FAILED: ("فشل", "#dc2626"),
+    DownloadStatus.CANCELLED: ("ملغى", "#4b5563"),
+}
+
+
+class AddDownloadDialog(ctk.CTkToplevel):
+    """Modal dialog for adding a new download URL."""
+
+    def __init__(
+        self,
+        parent: DownloadManagerApp,
+        manager: DownloadManager,
+        initial_url: str = "",
+    ) -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.manager = manager
+        self.title("إضافة تحميل جديد")
+        self.geometry("580x500")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        self.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(self, text="رابط التحميل (URL):", font=ctk.CTkFont(size=13, weight="bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w", padx=20, pady=(18, 4)
+        )
+
+        self.url_var = tk.StringVar(value=initial_url)
+        self.url_entry = ctk.CTkEntry(
+            self, textvariable=self.url_var, placeholder_text="https://example.com/file.zip"
+        )
+        self.url_entry.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(20, 8), pady=4)
+
+        self.probe_btn = ctk.CTkButton(self, text="فحص الرابط", width=100, command=self._probe_url)
+        self.probe_btn.grid(row=1, column=2, padx=(0, 20), pady=4)
+
+        self.probe_status_var = tk.StringVar(value="")
+        self.probe_status_label = ctk.CTkLabel(
+            self, textvariable=self.probe_status_var, text_color="#9ca3af", font=ctk.CTkFont(size=12)
+        )
+        self.probe_status_label.grid(row=2, column=0, columnspan=3, sticky="w", padx=20, pady=(0, 8))
+
+        ctk.CTkLabel(self, text="اسم الملف:", font=ctk.CTkFont(size=13)).grid(
+            row=3, column=0, sticky="w", padx=20, pady=6
+        )
+        self.filename_var = tk.StringVar(value="")
+        self.filename_entry = ctk.CTkEntry(
+            self, textvariable=self.filename_var, placeholder_text="تلقائي من الرابط"
+        )
+        self.filename_entry.grid(row=3, column=1, columnspan=2, sticky="ew", padx=(8, 20), pady=6)
+
+        ctk.CTkLabel(self, text="مجلد الحفظ:", font=ctk.CTkFont(size=13)).grid(
+            row=4, column=0, sticky="w", padx=20, pady=6
+        )
+        self.save_dir_var = tk.StringVar(value=self.manager.settings.default_save_dir)
+        self.dir_entry = ctk.CTkEntry(self, textvariable=self.save_dir_var)
+        self.dir_entry.grid(row=4, column=1, sticky="ew", padx=(8, 8), pady=6)
+        ctk.CTkButton(self, text="تصفح...", width=100, command=self._choose_dir).grid(
+            row=4, column=2, padx=(0, 20), pady=6
+        )
+
+        ctk.CTkLabel(self, text="عدد الأجزاء (Threads):", font=ctk.CTkFont(size=13)).grid(
+            row=5, column=0, sticky="w", padx=20, pady=6
+        )
+        self.segments_var = tk.StringVar(value=str(self.manager.settings.segments_per_download))
+        self.segments_menu = ctk.CTkOptionMenu(
+            self, variable=self.segments_var, values=["1", "2", "4", "8", "16"]
+        )
+        self.segments_menu.grid(row=5, column=1, sticky="w", padx=(8, 20), pady=6)
+
+        ctk.CTkLabel(
+            self,
+            text="اختياري — رؤوس HTTP / Cookies أو أمر cURL (للروابط المحمية):",
+            font=ctk.CTkFont(size=12),
+        ).grid(row=6, column=0, columnspan=3, sticky="w", padx=20, pady=(8, 2))
+
+        self.headers_box = ctk.CTkTextbox(self, height=78)
+        self.headers_box.grid(row=7, column=0, columnspan=3, sticky="ew", padx=20, pady=(0, 6))
+
+        btn_frame = ctk.CTkFrame(self, fg_color="transparent")
+        btn_frame.grid(row=8, column=0, columnspan=3, sticky="ew", padx=20, pady=(12, 16))
+        btn_frame.grid_columnconfigure((0, 1, 2), weight=1)
+
+        ctk.CTkButton(
+            btn_frame,
+            text="إلغاء",
+            fg_color="#4b5563",
+            hover_color="#374151",
+            command=self.destroy,
+        ).grid(row=0, column=0, padx=6, sticky="ew")
+
+        ctk.CTkButton(
+            btn_frame,
+            text="إضافة متوقفاً",
+            fg_color="#6b7280",
+            hover_color="#4b5563",
+            command=lambda: self._submit(start_immediately=False),
+        ).grid(row=0, column=1, padx=6, sticky="ew")
+
+        self.start_btn = ctk.CTkButton(
+            btn_frame,
+            text="بدء التحميل الآن",
+            fg_color="#16a34a",
+            hover_color="#15803d",
+            command=lambda: self._submit(start_immediately=True),
+        )
+        self.start_btn.grid(row=0, column=2, padx=6, sticky="ew")
+
+        self.url_entry.focus_set()
+        if initial_url and is_valid_http_url(initial_url):
+            self._probe_url()
+
+    def _choose_dir(self) -> None:
+        chosen = filedialog.askdirectory(initialdir=self.save_dir_var.get())
+        if chosen:
+            self.save_dir_var.set(chosen)
+
+    def _extract_url_and_headers(self) -> tuple[str, dict[str, str]]:
+        raw_headers = self.headers_box.get("1.0", "end").strip()
+        curl_url, parsed_headers = parse_curl_or_headers(raw_headers)
+        url = self.url_var.get().strip()
+        if not url and curl_url:
+            url = curl_url
+            self.url_var.set(url)
+        return url, parsed_headers
+
+    def _probe_url(self) -> None:
+        url, custom_headers = self._extract_url_and_headers()
+        if not is_valid_http_url(url):
+            self.probe_status_var.set("الرجاء إدخال رابط HTTP/HTTPS صحيح.")
+            return
+        self.probe_btn.configure(state="disabled")
+        self.probe_status_var.set("جاري فحص الرابط...")
+
+        def _worker() -> None:
+            try:
+                meta = self.manager.probe_url(url, custom_headers=custom_headers)
+                if meta.is_html_login:
+                    self.after(
+                        0,
+                        lambda: (
+                            self.probe_status_var.set(
+                                "تحذير: الرابط يوجه إلى صفحة تسجيل دخول! الصق أمر cURL أو Cookies."
+                            ),
+                            self.probe_btn.configure(state="normal"),
+                        )
+                        if self.winfo_exists()
+                        else None,
+                    )
+                    return
+
+                size_str = format_bytes(meta.total_size) if meta.total_size > 0 else "حجم غير معروف"
+                range_str = "يدعم الاستئناف" if meta.supports_ranges else "لا يدعم التجزئة"
+
+                def _apply() -> None:
+                    if not self.winfo_exists():
+                        return
+                    if not self.filename_var.get().strip():
+                        self.filename_var.set(meta.filename)
+                    self.probe_status_var.set(f"الحجم: {size_str} | {range_str}")
+                    self.probe_btn.configure(state="normal")
+
+                self.after(0, _apply)
+            except Exception as exc:
+                self.after(
+                    0,
+                    lambda: (
+                        self.probe_status_var.set(f"تعذر الفحص: {exc}"),
+                        self.probe_btn.configure(state="normal"),
+                    )
+                    if self.winfo_exists()
+                    else None,
+                )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _submit(self, start_immediately: bool) -> None:
+        url, custom_headers = self._extract_url_and_headers()
+        if not is_valid_http_url(url):
+            messagebox.showerror("خطأ", "الرجاء إدخال رابط HTTP أو HTTPS صحيح.", parent=self)
+            return
+
+        save_dir = self.save_dir_var.get().strip() or self.manager.settings.default_save_dir
+        filename = self.filename_var.get().strip() or None
+        num_segments = int(self.segments_var.get())
+
+        self.start_btn.configure(state="disabled")
+        self.probe_status_var.set("جاري إضافة التحميل...")
+
+        def _add_worker() -> None:
+            try:
+                self.manager.add_download(
+                    url=url,
+                    save_dir=save_dir,
+                    filename=filename,
+                    num_segments=num_segments,
+                    start_immediately=start_immediately,
+                    headers=custom_headers,
+                )
+                self.after(0, lambda: self.destroy() if self.winfo_exists() else None)
+            except Exception as exc:
+                self.after(
+                    0,
+                    lambda: (
+                        messagebox.showerror("خطأ", f"تعذر بدء التحميل:\n{exc}", parent=self),
+                        self.start_btn.configure(state="normal"),
+                    )
+                    if self.winfo_exists()
+                    else None,
+                )
+
+        threading.Thread(target=_add_worker, daemon=True).start()
+
+
+class SettingsDialog(ctk.CTkToplevel):
+    """Modal dialog for configuring application preferences."""
+
+    def __init__(self, parent: DownloadManagerApp, manager: DownloadManager) -> None:
+        super().__init__(parent)
+        self.manager = manager
+        self.title("إعدادات التطبيق")
+        self.geometry("480x320")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        self.grid_columnconfigure(1, weight=1)
+
+        s = manager.settings
+
+        ctk.CTkLabel(self, text="مجلد التحميل الافتراضي:").grid(
+            row=0, column=0, sticky="w", padx=20, pady=(20, 8)
+        )
+        self.dir_var = tk.StringVar(value=s.default_save_dir)
+        ctk.CTkEntry(self, textvariable=self.dir_var).grid(
+            row=0, column=1, sticky="ew", padx=(8, 8), pady=(20, 8)
+        )
+        ctk.CTkButton(self, text="تصفح", width=70, command=self._choose_dir).grid(
+            row=0, column=2, padx=(0, 20), pady=(20, 8)
+        )
+
+        ctk.CTkLabel(self, text="الحد الأقصى للتحميلات المتزامنة:").grid(
+            row=1, column=0, sticky="w", padx=20, pady=8
+        )
+        self.concurrent_var = tk.StringVar(value=str(s.max_concurrent_downloads))
+        ctk.CTkOptionMenu(
+            self, variable=self.concurrent_var, values=["1", "2", "3", "4", "5", "8"]
+        ).grid(row=1, column=1, sticky="w", padx=8, pady=8)
+
+        ctk.CTkLabel(self, text="عدد الأجزاء الافتراضي لكل ملف:").grid(
+            row=2, column=0, sticky="w", padx=20, pady=8
+        )
+        self.segments_var = tk.StringVar(value=str(s.segments_per_download))
+        ctk.CTkOptionMenu(
+            self, variable=self.segments_var, values=["1", "2", "4", "8", "16"]
+        ).grid(row=2, column=1, sticky="w", padx=8, pady=8)
+
+        ctk.CTkLabel(self, text="المظهر:").grid(row=3, column=0, sticky="w", padx=20, pady=8)
+        self.theme_var = tk.StringVar(value=s.appearance_mode)
+        ctk.CTkOptionMenu(
+            self, variable=self.theme_var, values=["Dark", "Light", "System"]
+        ).grid(row=3, column=1, sticky="w", padx=8, pady=8)
+
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.grid(row=4, column=0, columnspan=3, sticky="ew", padx=20, pady=(28, 16))
+        btn_row.grid_columnconfigure((0, 1), weight=1)
+
+        ctk.CTkButton(btn_row, text="إلغاء", fg_color="#4b5563", command=self.destroy).grid(
+            row=0, column=0, padx=6, sticky="ew"
+        )
+        ctk.CTkButton(btn_row, text="حفظ الإعدادات", command=self._save).grid(
+            row=0, column=1, padx=6, sticky="ew"
+        )
+
+    def _choose_dir(self) -> None:
+        chosen = filedialog.askdirectory(initialdir=self.dir_var.get())
+        if chosen:
+            self.dir_var.set(chosen)
+
+    def _save(self) -> None:
+        new_settings = AppSettings(
+            default_save_dir=self.dir_var.get().strip() or self.manager.settings.default_save_dir,
+            max_concurrent_downloads=int(self.concurrent_var.get()),
+            segments_per_download=int(self.segments_var.get()),
+            clipboard_monitor=self.manager.settings.clipboard_monitor,
+            appearance_mode=self.theme_var.get(),
+        )
+        ctk.set_appearance_mode(new_settings.appearance_mode)
+        self.manager.update_settings(new_settings)
+        self.destroy()
+
+
+class DownloadCard(ctk.CTkFrame):
+    """Visual card representing a single download task."""
+
+    def __init__(self, master: ctk.CTkScrollableFrame, manager: DownloadManager, task: DownloadTask) -> None:
+        super().__init__(master, corner_radius=10)
+        self.manager = manager
+        self.task_id = task.id
+
+        self.grid_columnconfigure(0, weight=1)
+
+        # Row 0: Title + status badge
+        top_row = ctk.CTkFrame(self, fg_color="transparent")
+        top_row.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 2))
+        top_row.grid_columnconfigure(0, weight=1)
+
+        self.title_label = ctk.CTkLabel(
+            top_row, text=task.filename, font=ctk.CTkFont(size=14, weight="bold"), anchor="w"
+        )
+        self.title_label.grid(row=0, column=0, sticky="w")
+
+        self.status_badge = ctk.CTkLabel(
+            top_row,
+            text="",
+            corner_radius=6,
+            padx=8,
+            pady=2,
+            text_color="white",
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+        self.status_badge.grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+        # Row 1: URL subtitle
+        self.url_label = ctk.CTkLabel(
+            self, text="", text_color="#9ca3af", font=ctk.CTkFont(size=11), anchor="w"
+        )
+        self.url_label.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 6))
+
+        # Row 2: Progress bar
+        self.progress_bar = ctk.CTkProgressBar(self, height=10)
+        self.progress_bar.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
+
+        # Row 3: Metrics + Action buttons
+        bottom_row = ctk.CTkFrame(self, fg_color="transparent")
+        bottom_row.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 10))
+        bottom_row.grid_columnconfigure(0, weight=1)
+
+        self.metrics_label = ctk.CTkLabel(
+            bottom_row, text="", font=ctk.CTkFont(size=12), anchor="w"
+        )
+        self.metrics_label.grid(row=0, column=0, sticky="w")
+
+        actions = ctk.CTkFrame(bottom_row, fg_color="transparent")
+        actions.grid(row=0, column=1, sticky="e")
+
+        self.toggle_btn = ctk.CTkButton(actions, text="إيقاف", width=80, height=28, command=self._toggle)
+        self.toggle_btn.pack(side="left", padx=4)
+
+        self.folder_btn = ctk.CTkButton(
+            actions,
+            text="المجلد",
+            width=70,
+            height=28,
+            fg_color="#4b5563",
+            hover_color="#374151",
+            command=self._open_folder,
+        )
+        self.folder_btn.pack(side="left", padx=4)
+
+        self.remove_btn = ctk.CTkButton(
+            actions,
+            text="حذف",
+            width=64,
+            height=28,
+            fg_color="#b91c1c",
+            hover_color="#991b1b",
+            command=self._remove,
+        )
+        self.remove_btn.pack(side="left", padx=(4, 0))
+
+        self.update_task(task)
+
+    def update_task(self, task: DownloadTask) -> None:
+        self.title_label.configure(text=task.filename)
+        short_url = task.url if len(task.url) <= 85 else f"{task.url[:82]}..."
+        self.url_label.configure(text=short_url)
+
+        label_text, badge_color = STATUS_LABELS[task.status]
+        self.status_badge.configure(text=label_text, fg_color=badge_color)
+
+        self.progress_bar.set(task.progress)
+        pct = task.progress * 100.0
+        dl_str = format_bytes(task.downloaded_size)
+        total_str = format_bytes(task.total_size) if task.total_size > 0 else "غير معروف"
+
+        if task.status == DownloadStatus.DOWNLOADING:
+            metrics = (
+                f"{dl_str} / {total_str} ({pct:.1f}%)  •  "
+                f"{format_speed(task.speed_bps)}  •  "
+                f"المتبقي: {format_eta(task.eta_seconds)}  •  "
+                f"{len(task.segments)} أجزاء"
+            )
+            self.toggle_btn.configure(text="إيقاف", state="normal", fg_color="#d97706")
+        elif task.status == DownloadStatus.QUEUED:
+            metrics = f"{dl_str} / {total_str} ({pct:.1f}%)  •  في قائمة الانتظار"
+            self.toggle_btn.configure(text="إيقاف", state="normal", fg_color="#d97706")
+        elif task.status in (DownloadStatus.PAUSED, DownloadStatus.FAILED):
+            err = f"  •  {task.error_message}" if task.error_message else ""
+            metrics = f"{dl_str} / {total_str} ({pct:.1f}%){err}"
+            self.toggle_btn.configure(text="استئناف", state="normal", fg_color="#16a34a")
+        elif task.status == DownloadStatus.COMPLETED:
+            metrics = f"{total_str}  •  تم التحميل بنجاح"
+            self.toggle_btn.configure(text="مكتمل", state="disabled", fg_color="#374151")
+        else:
+            metrics = f"{dl_str} / {total_str}  •  ملغى"
+            self.toggle_btn.configure(text="ملغى", state="disabled", fg_color="#374151")
+
+        self.metrics_label.configure(text=metrics)
+
+    def _toggle(self) -> None:
+        task = self.manager.get_task(self.task_id)
+        if not task:
+            return
+        if task.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED):
+            self.manager.pause_task(self.task_id)
+        elif task.status in (DownloadStatus.PAUSED, DownloadStatus.FAILED):
+            self.manager.resume_task(self.task_id)
+
+    def _open_folder(self) -> None:
+        task = self.manager.get_task(self.task_id)
+        if not task:
+            return
+        target = task.file_path if os.path.exists(task.file_path) else task.save_dir
+        if sys.platform == "win32":
+            if os.path.isfile(target):
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(target)])
+            else:
+                os.startfile(task.save_dir)
+        else:
+            subprocess.Popen(["xdg-open", task.save_dir])
+
+    def _remove(self) -> None:
+        self.manager.remove_task(self.task_id)
+
+
+class DownloadManagerApp(ctk.CTk):
+    """Main application window."""
+
+    def __init__(self, manager: DownloadManager) -> None:
+        super().__init__()
+        self.manager = manager
+        ctk.set_appearance_mode(manager.settings.appearance_mode)
+        ctk.set_default_color_theme("blue")
+
+        self.title("مدير التحميل الذكي — Smart Download Manager")
+        self.geometry("920x620")
+        self.minsize(760, 480)
+
+        self._dirty = False
+        self._cards: dict[str, DownloadCard] = {}
+        self._last_clipboard = ""
+        self._filter_mode = "all"
+
+        self.manager.on_tasks_changed = self._mark_dirty
+
+        self._build_ui()
+        self._refresh_list()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self.after(250, self._ui_tick)
+        self.after(1200, self._clipboard_tick)
+
+    def _build_ui(self) -> None:
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        # Top toolbar
+        toolbar = ctk.CTkFrame(self, corner_radius=0)
+        toolbar.grid(row=0, column=0, sticky="ew")
+
+        ctk.CTkButton(
+            toolbar,
+            text="+ إضافة رابط",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color="#16a34a",
+            hover_color="#15803d",
+            command=self._open_add_dialog,
+        ).pack(side="left", padx=(14, 6), pady=10)
+
+        ctk.CTkButton(
+            toolbar, text="إيقاف الكل", width=95, fg_color="#d97706", command=self.manager.pause_all
+        ).pack(side="left", padx=4, pady=10)
+
+        ctk.CTkButton(
+            toolbar, text="استئناف الكل", width=105, command=self.manager.resume_all
+        ).pack(side="left", padx=4, pady=10)
+
+        ctk.CTkButton(
+            toolbar,
+            text="مسح المكتمل",
+            width=105,
+            fg_color="#4b5563",
+            hover_color="#374151",
+            command=self.manager.clear_completed,
+        ).pack(side="left", padx=4, pady=10)
+
+        ctk.CTkButton(
+            toolbar,
+            text="الإعدادات",
+            width=90,
+            fg_color="#374151",
+            command=lambda: SettingsDialog(self, self.manager),
+        ).pack(side="right", padx=(6, 14), pady=10)
+
+        self.clipboard_var = tk.BooleanVar(value=self.manager.settings.clipboard_monitor)
+        ctk.CTkSwitch(
+            toolbar,
+            text="مراقبة الحافظة",
+            variable=self.clipboard_var,
+            command=self._toggle_clipboard_monitor,
+        ).pack(side="right", padx=10, pady=10)
+
+        # Filter + Search bar
+        filter_bar = ctk.CTkFrame(self, fg_color="transparent")
+        filter_bar.grid(row=1, column=0, sticky="ew", padx=14, pady=(10, 6))
+        filter_bar.grid_columnconfigure(1, weight=1)
+
+        self.filter_seg = ctk.CTkSegmentedButton(
+            filter_bar,
+            values=["الكل", "نشط", "متوقف", "مكتمل", "فشل"],
+            command=self._on_filter_change,
+        )
+        self.filter_seg.set("الكل")
+        self.filter_seg.grid(row=0, column=0, sticky="w")
+
+        self.search_var = tk.StringVar(value="")
+        self.search_var.trace_add("write", lambda *_: self._mark_dirty())
+        ctk.CTkEntry(
+            filter_bar,
+            textvariable=self.search_var,
+            placeholder_text="بحث باسم الملف أو الرابط...",
+            width=260,
+        ).grid(row=0, column=1, sticky="e")
+
+        # Scrollable list
+        self.scroll_frame = ctk.CTkScrollableFrame(self, corner_radius=10)
+        self.scroll_frame.grid(row=2, column=0, sticky="nsew", padx=14, pady=(0, 8))
+        self.scroll_frame.grid_columnconfigure(0, weight=1)
+
+        self.empty_label = ctk.CTkLabel(
+            self.scroll_frame,
+            text="لا توجد تحميلات حالياً. اضغط على «+ إضافة رابط» لبدء التحميل.",
+            text_color="#9ca3af",
+            font=ctk.CTkFont(size=14),
+        )
+
+        # Status bar
+        self.status_bar = ctk.CTkLabel(
+            self, text="", anchor="w", font=ctk.CTkFont(size=12), text_color="#9ca3af"
+        )
+        self.status_bar.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
+
+    def _mark_dirty(self) -> None:
+        self._dirty = True
+
+    def _ui_tick(self) -> None:
+        if self._dirty:
+            self._dirty = False
+            self._refresh_list()
+        self.after(250, self._ui_tick)
+
+    def _clipboard_tick(self) -> None:
+        if self.clipboard_var.get():
+            try:
+                text = self.clipboard_get().strip()
+                if text != self._last_clipboard and is_valid_http_url(text):
+                    self._last_clipboard = text
+                    if messagebox.askyesno(
+                        "رابط جديد في الحافظة",
+                        f"تم اكتشاف رابط تحميل:\n{text}\n\nهل تريد إضافته؟",
+                        parent=self,
+                    ):
+                        AddDownloadDialog(self, self.manager, initial_url=text)
+            except tk.TclError:
+                pass
+        self.after(1200, self._clipboard_tick)
+
+    def _toggle_clipboard_monitor(self) -> None:
+        self.manager.settings.clipboard_monitor = bool(self.clipboard_var.get())
+        self.manager.update_settings(self.manager.settings)
+
+    def _on_filter_change(self, value: str) -> None:
+        mapping = {
+            "الكل": "all",
+            "نشط": "active",
+            "متوقف": "paused",
+            "مكتمل": "completed",
+            "فشل": "failed",
+        }
+        self._filter_mode = mapping.get(value, "all")
+        self._refresh_list()
+
+    def _matches_filter(self, task: DownloadTask) -> bool:
+        query = self.search_var.get().strip().lower()
+        if query and query not in task.filename.lower() and query not in task.url.lower():
+            return False
+        if self._filter_mode == "active":
+            return task.status in (DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED)
+        if self._filter_mode == "paused":
+            return task.status == DownloadStatus.PAUSED
+        if self._filter_mode == "completed":
+            return task.status == DownloadStatus.COMPLETED
+        if self._filter_mode == "failed":
+            return task.status == DownloadStatus.FAILED
+        return True
+
+    def _refresh_list(self) -> None:
+        all_tasks = self.manager.get_tasks()
+        visible = [t for t in all_tasks if self._matches_filter(t)]
+        visible_ids = [t.id for t in visible]
+
+        # Remove cards no longer visible
+        for tid in list(self._cards.keys()):
+            if tid not in visible_ids:
+                card = self._cards.pop(tid)
+                card.destroy()
+
+        if not visible:
+            self.empty_label.grid(row=0, column=0, pady=60)
+        else:
+            self.empty_label.grid_forget()
+            for idx, task in enumerate(visible):
+                card = self._cards.get(task.id)
+                if card is None:
+                    card = DownloadCard(self.scroll_frame, self.manager, task)
+                    self._cards[task.id] = card
+                else:
+                    card.update_task(task)
+                card.grid(row=idx, column=0, sticky="ew", padx=4, pady=5)
+
+        active_tasks = [t for t in all_tasks if t.status == DownloadStatus.DOWNLOADING]
+        total_speed = sum(t.speed_bps for t in active_tasks)
+        self.status_bar.configure(
+            text=(
+                f"إجمالي المهام: {len(all_tasks)}  |  "
+                f"نشط: {len(active_tasks)}  |  "
+                f"السرعة الكلية: {format_speed(total_speed)}"
+            )
+        )
+
+    def _open_add_dialog(self) -> None:
+        initial = ""
+        try:
+            clip = self.clipboard_get().strip()
+            if is_valid_http_url(clip):
+                initial = clip
+        except tk.TclError:
+            pass
+        AddDownloadDialog(self, self.manager, initial_url=initial)
+
+    def _on_close(self) -> None:
+        self.manager.shutdown()
+        self.destroy()
