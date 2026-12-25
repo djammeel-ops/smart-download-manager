@@ -164,6 +164,7 @@ class BridgePairingTests(unittest.TestCase):
         self.trusted: set[str] = set()
         self.pair_answer = False
         self.pair_calls: list[str] = []
+        self.focused = 0
 
         def request_pairing(origin: str) -> bool:
             self.pair_calls.append(origin)
@@ -176,6 +177,7 @@ class BridgePairingTests(unittest.TestCase):
             port=0,
             is_trusted=lambda o: o in self.trusted,
             request_pairing=request_pairing,
+            on_focus=lambda: setattr(self, "focused", self.focused + 1),
         )
         self.bridge.start()
 
@@ -226,6 +228,21 @@ class BridgePairingTests(unittest.TestCase):
         data = json.loads(conn.getresponse().read())
         conn.close()
         self.assertTrue(data["paired"])
+
+    def test_focus_endpoint_only_accepts_desktop_without_origin(self) -> None:
+        # Web browser origin must be rejected
+        conn = http.client.HTTPConnection("127.0.0.1", self.bridge.port, timeout=5)
+        conn.request("POST", "/focus", headers={"X-DM-Client": "desktop", "Origin": "https://evil.example"})
+        self.assertEqual(conn.getresponse().status, 403)
+        conn.close()
+        self.assertEqual(self.focused, 0)
+
+        # Local desktop launcher without Origin succeeds
+        conn = http.client.HTTPConnection("127.0.0.1", self.bridge.port, timeout=5)
+        conn.request("POST", "/focus", headers={"X-DM-Client": "desktop"})
+        self.assertEqual(conn.getresponse().status, 200)
+        conn.close()
+        self.assertEqual(self.focused, 1)
 
 
 class FilenameCompatibilityTests(unittest.TestCase):

@@ -28,6 +28,7 @@ def _deny_all(_origin: str) -> bool:
 
 class _Handler(BaseHTTPRequestHandler):
     on_add: Callable[[dict], None] = staticmethod(lambda payload: None)
+    on_focus: Callable[[], None] = staticmethod(lambda: None)
     is_trusted: Callable[[str], bool] = staticmethod(_deny_all)
     request_pairing: Callable[[str], bool] = staticmethod(_deny_all)
 
@@ -72,6 +73,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False})
 
     def do_POST(self) -> None:
+        if (
+            self.path == "/focus"
+            and self.headers.get("X-DM-Client") == "desktop"
+            and not self.headers.get("Origin")
+        ):
+            type(self).on_focus()
+            self._send_json(200, {"ok": True})
+            return
         origin = self._extension_origin()
         if self.path != "/add" or not self.headers.get("X-DM-Client") or not origin:
             self._send_json(403, {"ok": False, "error": "forbidden"})
@@ -110,12 +119,14 @@ class BrowserBridge:
         port: int = BRIDGE_PORT,
         is_trusted: Callable[[str], bool] = _deny_all,
         request_pairing: Callable[[str], bool] = _deny_all,
+        on_focus: Callable[[], None] = lambda: None,
     ) -> None:
         handler = type(
             "BoundHandler",
             (_Handler,),
             {
                 "on_add": staticmethod(on_add),
+                "on_focus": staticmethod(on_focus),
                 "is_trusted": staticmethod(is_trusted),
                 "request_pairing": staticmethod(request_pairing),
             },

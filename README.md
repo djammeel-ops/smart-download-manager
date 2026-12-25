@@ -23,6 +23,12 @@ python -m venv .venv
 ```
 أو عبر تشغيل `run.bat` مباشرة.
 
+## بناء ملف تنفيذي مستقل (`.exe`) للنقل إلى أي حاسوب
+```powershell
+.\build_exe.bat
+```
+ينتج الملف المستقل `dist\SmartDownloadManager.exe` (يتضمن واجهة التطبيق، الأيقونة، `ffmpeg`، وإضافة المتصفح التي يقترح التطبيق تثبيتها تلقائياً عند التشغيل على حاسوب جديد).
+
 ## الاختبارات
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v

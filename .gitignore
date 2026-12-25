@@ -6,3 +6,6 @@ __pycache__/
 *.part.*
 *.assembling
 .pytest_cache/
+build/
+dist/
+*.spec

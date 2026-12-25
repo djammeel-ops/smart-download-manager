@@ -778,6 +778,7 @@ class DownloadManagerApp(ctk.CTk):
                 on_add=self._on_browser_add,
                 is_trusted=self._is_trusted_origin,
                 request_pairing=self._request_pairing,
+                on_focus=lambda: self._ui_events.put(("focus", None)),
             )
             self.bridge.start()
             self._bridge_status = f"🔗 جاهز لاستقبال الروابط من المتصفح (المنفذ {self.bridge.port})"
