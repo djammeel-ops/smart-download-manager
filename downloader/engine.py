@@ -263,10 +263,13 @@ class DownloadManager:
             if auto_dir:
                 target_dir = os.path.join(target_dir, "Music" if media_format == "audio" else "Videos")
             os.makedirs(target_dir, exist_ok=True)
+            ext_fb = "video.mp3" if media_format == "audio" else "video.mp4"
+            clean_media_name = sanitize_filename(filename, fallback=ext_fb) if filename else info.filename
+            clean_media_name = ensure_unique_path(target_dir, clean_media_name)
             task = DownloadTask(
                 url=url,
                 save_dir=target_dir,
-                filename=sanitize_filename(filename) if filename else info.filename,
+                filename=clean_media_name,
                 total_size=info.estimated_size,
                 num_segments=1,
                 status=DownloadStatus.QUEUED if start_immediately else DownloadStatus.PAUSED,
@@ -592,7 +595,7 @@ class DownloadManager:
                     self._save_state()
                     self._notify()
 
-        opts = build_ydl_options(task.save_dir, task.media_format)
+        opts = build_ydl_options(task.save_dir, task.media_format, filename=task.filename)
         opts["progress_hooks"] = [hook]
         if self.limiter.rate > 0:
             opts["ratelimit"] = self.limiter.rate

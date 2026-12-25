@@ -15,7 +15,7 @@ from downloader.bridge import BrowserBridge
 from downloader.engine import DownloadManager, RateLimiter
 from downloader.models import AppSettings, DownloadStatus
 from downloader.storage import StateStorage
-from downloader.utils import category_for
+from downloader.utils import category_for, sanitize_filename
 try:
     from test_engine import PAYLOAD, _RangeTestHandler  # `unittest discover -s tests`
 except ImportError:  # pragma: no cover - run as package
@@ -226,6 +226,33 @@ class BridgePairingTests(unittest.TestCase):
         data = json.loads(conn.getresponse().read())
         conn.close()
         self.assertTrue(data["paired"])
+
+
+class FilenameCompatibilityTests(unittest.TestCase):
+    def test_fullwidth_bar_and_emojis_cleaned_for_cp1256(self) -> None:
+        raw = "الملك ميرويم ضد غون البالغ｜Hunter x Hunter 🔥.mp4"
+        cleaned = sanitize_filename(raw, fallback="video.mp4", ansi_encoding="cp1256")
+        self.assertEqual(cleaned, "الملك ميرويم ضد غون البالغ-Hunter x Hunter.mp4")
+        # Must round-trip in Windows-1256 without '?'
+        self.assertEqual(cleaned.encode("cp1256").decode("cp1256"), cleaned)
+
+    def test_preserves_arabic_and_french_accents_in_cp1256(self) -> None:
+        raw = "Chanson Emblématique قسماً.mp4"
+        cleaned = sanitize_filename(raw, fallback="video.mp4", ansi_encoding="cp1256")
+        self.assertEqual(cleaned, raw)
+
+    def test_unencodable_stem_falls_back_preserving_ext(self) -> None:
+        cleaned = sanitize_filename("日本語タイトル.mp4", fallback="video.mp4", ansi_encoding="cp1256")
+        self.assertEqual(cleaned, "video.mp4")
+
+    def test_ydl_options_escapes_percent_and_sets_format_sort(self) -> None:
+        from downloader.media import build_ydl_options
+
+        opts = build_ydl_options("C:\\dl", "720", filename="100% عربي｜Test.mp4")
+        self.assertIn("100%% عربي-Test.%(ext)s", opts["outtmpl"])
+        if "format_sort" in opts:
+            self.assertIn("vcodec:h264", opts["format_sort"])
+            self.assertIn("res:720", opts["format_sort"])
 
 
 if __name__ == "__main__":

@@ -2,18 +2,104 @@
 
 from __future__ import annotations
 
+import ctypes
+import functools
 import os
 import re
+import sys
 from urllib.parse import unquote, urlparse
 
 
-_INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f＜＞？＊]')
+_SEPARATOR_TRANSLATION = str.maketrans(
+    {
+        "｜": "-",
+        "|": "-",
+        "：": "-",
+        ":": "-",
+        "／": "-",
+        "⧸": "-",
+        "＼": "-",
+        "—": "-",
+        "–": "-",
+        "―": "-",
+        "＂": "'",
+        "“": "'",
+        "”": "'",
+        "„": "'",
+        "’": "'",
+        "‘": "'",
+    }
+)
+_WINDOWS_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 
-def sanitize_filename(name: str, fallback: str = "download.bin") -> str:
-    """Remove characters invalid on Windows/POSIX filesystems."""
-    cleaned = _INVALID_FILENAME_CHARS.sub("_", name).strip(" .")
-    return cleaned or fallback
+@functools.lru_cache(maxsize=1)
+def _win32_ansi_encoding() -> str | None:
+    """Return active Windows ANSI codepage (e.g. 'cp1256') for legacy Win32 apps."""
+    if sys.platform != "win32":
+        return None
+    try:
+        acp = ctypes.windll.kernel32.GetACP()
+        if acp and acp != 65001:
+            "a".encode(f"cp{acp}")
+            return f"cp{acp}"
+    except Exception:
+        pass
+    return None
+
+
+def sanitize_filename(
+    name: str,
+    fallback: str = "download.bin",
+    ansi_encoding: str | None = "auto",
+) -> str:
+    """Produce a safe filename compatible with Windows/POSIX and legacy Win32 players.
+
+    Many classic Windows media players (QQPlayer, old MPC-HC, Free FLV Player, etc.)
+    use ANSI Win32 file APIs and fail to open files containing characters outside the
+    system's active codepage (such as fullwidth ``｜`` U+FF5C or emojis).
+    """
+    raw = (name or "").strip()
+    raw_stem, raw_ext = os.path.splitext(raw)
+
+    def _clean_part(part: str) -> str:
+        part = part.translate(_SEPARATOR_TRANSLATION)
+        part = _INVALID_FILENAME_CHARS.sub("_", part)
+        enc = _win32_ansi_encoding() if ansi_encoding == "auto" else ansi_encoding
+        if enc:
+            part = "".join(ch if not _cannot_encode(ch, enc) else " " for ch in part)
+        return re.sub(r"\s+", " ", part)
+
+    stem = _clean_part(raw_stem).strip(" .-_")
+    ext_body = _clean_part(raw_ext.lstrip(".")).strip(" .-_")
+
+    fb_stem, fb_ext = os.path.splitext(fallback)
+    used_fallback = False
+    if not stem:
+        stem = fb_stem or "download"
+        used_fallback = True
+    if stem.upper() in _WINDOWS_RESERVED:
+        stem = f"_{stem}"
+    if ext_body:
+        final_ext = f".{ext_body}"
+    elif used_fallback:
+        final_ext = fb_ext
+    else:
+        final_ext = ""
+    return f"{stem}{final_ext}"
+
+
+def _cannot_encode(ch: str, enc: str) -> bool:
+    try:
+        ch.encode(enc)
+        return False
+    except UnicodeEncodeError:
+        return True
 
 
 def extract_filename_from_cd(content_disposition: str | None) -> str | None:

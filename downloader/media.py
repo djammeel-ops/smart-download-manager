@@ -56,12 +56,25 @@ def ffmpeg_path() -> str | None:
         return None
 
 
-def build_ydl_options(save_dir: str, media_format: str) -> dict:
+def build_ydl_options(
+    save_dir: str,
+    media_format: str,
+    filename: str | None = None,
+) -> dict:
     import os
 
+    from .utils import sanitize_filename
+
     ffmpeg = ffmpeg_path()
+    if filename:
+        clean_stem = os.path.splitext(sanitize_filename(filename, fallback="video.mp4"))[0] or "video"
+        # Escape literal '%' so yt-dlp does not interpret it as an output template field
+        outtmpl = os.path.join(save_dir, f"{clean_stem.replace('%', '%%')}.%(ext)s")
+    else:
+        outtmpl = os.path.join(save_dir, "%(title).150B.%(ext)s")
+
     opts: dict = {
-        "outtmpl": os.path.join(save_dir, "%(title).150B.%(ext)s"),
+        "outtmpl": outtmpl,
         "noplaylist": True,
         "continuedl": True,
         "windowsfilenames": True,
@@ -85,16 +98,16 @@ def build_ydl_options(save_dir: str, media_format: str) -> dict:
                 {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}
             ]
     elif ffmpeg:
-        height = {"1080": 1080, "720": 720, "480": 480}.get(media_format)
-        limit = f"[height<={height}]" if height else ""
-        # Prefer H.264 (avc1) + AAC (m4a) so the resulting MP4 plays in all Windows/mobile players
-        opts["format"] = (
-            f"bv*[vcodec^=avc1]{limit}+ba[ext=m4a]/"
-            f"bv*[vcodec^=avc1]{limit}+ba/"
-            f"b[ext=mp4]{limit}/"
-            f"bv*{limit}+ba/b{limit}/b"
-        )
+        res = {"1080": "1080", "720": "720", "480": "480"}.get(media_format)
+        # Prioritize H.264 (avc1) + AAC (m4a) for universal playback in all Windows players,
+        # and use format_sort `res:` so both 16:9 and vertical 9:16 Shorts pick true 720p/1080p.
+        sort_keys = ["vcodec:h264", "acodec:m4a", "ext:mp4:m4a"]
+        if res:
+            sort_keys.append(f"res:{res}")
+        opts["format"] = "bv*+ba/b"
+        opts["format_sort"] = sort_keys
         opts["merge_output_format"] = "mp4"
+        opts["postprocessor_args"] = {"merger": ["-movflags", "+faststart"]}
     else:
         # Without ffmpeg we can only download single-file (progressive) formats
         opts["format"] = "b[ext=mp4]/b"
@@ -103,7 +116,10 @@ def build_ydl_options(save_dir: str, media_format: str) -> dict:
 
 def probe_media(url: str, media_format: str = "best") -> MediaInfo:
     """Fetch video title and size estimate without downloading."""
+    import os
     import yt_dlp
+
+    from .utils import sanitize_filename
 
     opts = build_ydl_options(".", media_format)
     opts["skip_download"] = True
@@ -114,11 +130,8 @@ def probe_media(url: str, media_format: str = "best") -> MediaInfo:
         size = 0
         for f in info.get("requested_formats") or [info]:
             size += int(f.get("filesize") or f.get("filesize_approx") or 0)
-    import os
 
-    name = os.path.basename(filename)
-    if media_format == "audio" and ffmpeg_path():
-        name = os.path.splitext(name)[0] + ".mp3"
-    elif media_format != "audio" and ffmpeg_path():
-        name = os.path.splitext(name)[0] + ".mp4"
-    return MediaInfo(title=title, filename=name, estimated_size=size)
+    ext = ".mp3" if (media_format == "audio" and ffmpeg_path()) else ".mp4"
+    raw_stem = os.path.splitext(os.path.basename(filename))[0] or title
+    clean_name = sanitize_filename(f"{raw_stem}{ext}", fallback=f"video{ext}")
+    return MediaInfo(title=title, filename=clean_name, estimated_size=size)
