@@ -68,7 +68,10 @@ def build_ydl_options(save_dir: str, media_format: str) -> dict:
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
-        "concurrent_fragment_downloads": 4,
+        "concurrent_fragment_downloads": 8,
+        "http_chunk_size": 5 * 1024 * 1024,  # 5 MB chunks bypass YouTube per-stream throttling
+        "buffersize": 1024 * 1024,
+        "socket_timeout": 20,
         "retries": 10,
         "fragment_retries": 10,
     }

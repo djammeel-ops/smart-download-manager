@@ -25,7 +25,7 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
-CHUNK_SIZE = 64 * 1024  # 64 KB
+CHUNK_SIZE = 256 * 1024  # 256 KB
 MIN_SEGMENTED_SIZE = 512 * 1024  # 512 KB
 
 
