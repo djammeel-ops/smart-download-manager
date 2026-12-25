@@ -582,6 +582,7 @@ class DownloadManagerApp(ctk.CTk):
         self._pair_lock = threading.Lock()
         self._pending_pairs: dict[str, dict] = {}
         self._last_status: dict[str, DownloadStatus] = {t.id: t.status for t in manager.get_tasks()}
+        self._recent_browser_urls: dict[tuple[str, str], float] = {}
         self._tray_hint_shown = False
         self.bridge = None
         self._bridge_status = "إضافة المتصفح: غير متصلة (المنفذ مشغول)"
@@ -617,6 +618,16 @@ class DownloadManagerApp(ctk.CTk):
 
     def _on_browser_add(self, payload: dict) -> None:
         """Called from the bridge server thread when the extension sends a link."""
+        import time
+
+        url = str(payload.get("url") or "").strip()
+        fmt = str(payload.get("media_format") or "best")
+        now = time.monotonic()
+        last = self._recent_browser_urls.get((url, fmt), 0.0)
+        if now - last < 5.0:
+            return
+        self._recent_browser_urls[(url, fmt)] = now
+        self._ui_events.put(("probing", url))
 
         def _worker() -> None:
             try:
@@ -682,6 +693,8 @@ class DownloadManagerApp(ctk.CTk):
             kind, data = self._ui_events.get_nowait()
             if kind == "focus":
                 self._show_window()
+            elif kind == "probing":
+                self.status_bar.configure(text=f"⏳ جاري فحص الرابط وإضافته: {data[:70]}...")
             elif kind == "added":
                 self.status_bar.configure(text=f"✅ تمت إضافة: {data}")
             elif kind == "error":

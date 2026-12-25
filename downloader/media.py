@@ -69,9 +69,9 @@ def build_ydl_options(
     if filename:
         clean_stem = os.path.splitext(sanitize_filename(filename, fallback="video.mp4"))[0] or "video"
         # Escape literal '%' so yt-dlp does not interpret it as an output template field
-        outtmpl = os.path.join(save_dir, f"{clean_stem.replace('%', '%%')}.%(ext)s")
+        outtmpl = f"{clean_stem.replace('%', '%%')}.%(ext)s"
     else:
-        outtmpl = os.path.join(save_dir, "%(title).150B.%(ext)s")
+        outtmpl = "%(title).150B.%(ext)s"
 
     opts: dict = {
         "outtmpl": outtmpl,
@@ -88,6 +88,10 @@ def build_ydl_options(
         "retries": 10,
         "fragment_retries": 10,
     }
+    if save_dir and save_dir != ".":
+        temp_dir = os.path.join(save_dir, ".dm_parts")
+        os.makedirs(temp_dir, exist_ok=True)
+        opts["paths"] = {"home": save_dir, "temp": temp_dir}
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
 

@@ -359,6 +359,19 @@ class DownloadManager:
                     os.remove(p)
                 except OSError:
                     pass
+        if task.kind == "media" and task.filename:
+            stem = os.path.splitext(task.filename)[0]
+            parts_dir = os.path.join(task.save_dir, ".dm_parts")
+            for folder in (parts_dir, task.save_dir):
+                if not os.path.isdir(folder):
+                    continue
+                for entry in os.listdir(folder):
+                    is_temp = folder == parts_dir or entry.endswith((".part", ".ytdl"))
+                    if is_temp and entry.startswith(f"{stem}."):
+                        try:
+                            os.remove(os.path.join(folder, entry))
+                        except OSError:
+                            pass
 
     def _schedule_queue(self) -> None:
         with self._lock:
@@ -615,6 +628,7 @@ class DownloadManager:
             task.completed_at = time.time()
         except Exception as exc:
             if runtime.cancel_requested:
+                self._cleanup_parts(task)
                 task.status = DownloadStatus.CANCELLED
             elif runtime.pause_requested or isinstance(exc, _Stop) or "_Stop" in repr(exc):
                 task.status = DownloadStatus.PAUSED

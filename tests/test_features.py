@@ -248,11 +248,14 @@ class FilenameCompatibilityTests(unittest.TestCase):
     def test_ydl_options_escapes_percent_and_sets_format_sort(self) -> None:
         from downloader.media import build_ydl_options
 
-        opts = build_ydl_options("C:\\dl", "720", filename="100% عربي｜Test.mp4")
-        self.assertIn("100%% عربي-Test.%(ext)s", opts["outtmpl"])
-        if "format_sort" in opts:
-            self.assertIn("vcodec:h264", opts["format_sort"])
-            self.assertIn("res:720", opts["format_sort"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            opts = build_ydl_options(tmpdir, "720", filename="100% عربي｜Test.mp4")
+            self.assertEqual("100%% عربي-Test.%(ext)s", opts["outtmpl"])
+            self.assertEqual(opts["paths"]["home"], tmpdir)
+            self.assertTrue(opts["paths"]["temp"].endswith(".dm_parts"))
+            if "format_sort" in opts:
+                self.assertIn("vcodec:h264", opts["format_sort"])
+                self.assertIn("res:720", opts["format_sort"])
 
 
 if __name__ == "__main__":
