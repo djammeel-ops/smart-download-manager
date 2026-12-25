@@ -18,6 +18,7 @@ from downloader.utils import (
     format_speed,
     is_valid_http_url,
     parse_curl_or_headers,
+    resolve_extension_dir,
 )
 
 
@@ -411,6 +412,161 @@ class SettingsDialog(ctk.CTkToplevel):
         self.destroy()
 
 
+class ExtensionOnboardingDialog(ctk.CTkToplevel):
+    """Guides the user to install & connect the Chrome/Edge extension on a new PC."""
+
+    def __init__(
+        self,
+        parent: DownloadManagerApp,
+        manager: DownloadManager,
+        auto_prompt: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.manager = manager
+        self.auto_prompt = auto_prompt
+        self.ext_dir = resolve_extension_dir(manager.storage.data_dir)
+
+        self.title("ربط المتصفح وتفعيل زر التحميل في يوتيوب")
+        self.geometry("600x430")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.after(250, lambda: self.grab_set() if self.winfo_exists() else None)
+        self.grid_columnconfigure(0, weight=1)
+
+        header = (
+            "🌐 لم يتم ربط إضافة المتصفح على هذا الحاسوب بعد!"
+            if auto_prompt
+            else "🌐 تثبيت وربط إضافة المتصفح (Chrome / Edge)"
+        )
+        ctk.CTkLabel(
+            self, text=header, font=ctk.CTkFont(size=16, weight="bold"), anchor="w"
+        ).grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 4))
+
+        ctk.CTkLabel(
+            self,
+            text=(
+                "ثبّت الإضافة خلال أقل من دقيقة لتفعيل زر «⬇ تحميل» داخل يوتيوب "
+                "والتقاط التحميلات تلقائياً من المتصفح:"
+            ),
+            text_color="#9ca3af",
+            font=ctk.CTkFont(size=12),
+            justify="left",
+            wraplength=555,
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=22, pady=(0, 10))
+
+        steps_box = ctk.CTkFrame(self, corner_radius=10)
+        steps_box.grid(row=2, column=0, sticky="ew", padx=22, pady=4)
+        steps_box.grid_columnconfigure(0, weight=1)
+
+        steps_text = (
+            "1️⃣ افتح صفحة الإضافات في متصفحك عبر لصق الرابط في شريط العنوان:\n"
+            "     • في Chrome:   chrome://extensions\n"
+            "     • في Edge:       edge://extensions\n"
+            "2️⃣ فعّل خيار «وضع مطوّر البرامج» (Developer mode).\n"
+            "3️⃣ اضغط «تحميل إضافة تم فك حزمتها» (Load unpacked)، ثم الصق المسار (Ctrl+V) واختر المجلد."
+        )
+        ctk.CTkLabel(
+            steps_box,
+            text=steps_text,
+            font=ctk.CTkFont(size=13),
+            justify="left",
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=12)
+
+        url_btns = ctk.CTkFrame(self, fg_color="transparent")
+        url_btns.grid(row=3, column=0, sticky="ew", padx=22, pady=(8, 4))
+        url_btns.grid_columnconfigure((0, 1), weight=1)
+
+        ctk.CTkButton(
+            url_btns,
+            text="📋 نسخ chrome://extensions",
+            fg_color="#2563eb",
+            hover_color="#1d4ed8",
+            command=lambda: self._copy_text("chrome://extensions", "تم نسخ رابط Chrome — الصقه في شريط العنوان"),
+        ).grid(row=0, column=0, padx=(0, 6), sticky="ew")
+
+        ctk.CTkButton(
+            url_btns,
+            text="📋 نسخ edge://extensions",
+            fg_color="#0284c7",
+            hover_color="#0369a1",
+            command=lambda: self._copy_text("edge://extensions", "تم نسخ رابط Edge — الصقه في شريط العنوان"),
+        ).grid(row=0, column=1, padx=(6, 0), sticky="ew")
+
+        path_row = ctk.CTkFrame(self, fg_color="transparent")
+        path_row.grid(row=4, column=0, sticky="ew", padx=22, pady=(6, 4))
+        path_row.grid_columnconfigure(0, weight=1)
+
+        path_entry = ctk.CTkEntry(path_row)
+        path_entry.insert(0, self.ext_dir)
+        path_entry.configure(state="readonly")
+        path_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        ctk.CTkButton(
+            path_row,
+            text="📂 نسخ المسار وفتح المجلد",
+            fg_color="#16a34a",
+            hover_color="#15803d",
+            width=190,
+            command=self._open_and_copy_folder,
+        ).grid(row=0, column=1)
+
+        self.feedback_var = tk.StringVar(value="")
+        ctk.CTkLabel(
+            self,
+            textvariable=self.feedback_var,
+            text_color="#22c55e",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).grid(row=5, column=0, sticky="w", padx=22, pady=(2, 4))
+
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.grid(row=6, column=0, sticky="ew", padx=22, pady=(6, 14))
+        footer.grid_columnconfigure(0, weight=1)
+
+        self.dismiss_var = tk.BooleanVar(value=manager.settings.extension_prompt_dismissed)
+        ctk.CTkCheckBox(
+            footer,
+            text="عدم اقتراح تثبيت الإضافة تلقائياً عند بدء التشغيل",
+            variable=self.dismiss_var,
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            footer,
+            text="لاحقاً" if auto_prompt else "إغلاق",
+            width=110,
+            fg_color="#4b5563",
+            hover_color="#374151",
+            command=self._close,
+        ).grid(row=0, column=1, sticky="e")
+
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+    def _copy_text(self, value: str, feedback: str) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(value)
+        self.feedback_var.set(f"✅ {feedback}")
+
+    def _open_and_copy_folder(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(self.ext_dir)
+        self.feedback_var.set("✅ تم نسخ مسار المجلد وفتحه — اختره من المتصفح (أو الصق المسار بـ Ctrl+V)")
+        if sys.platform == "win32" and os.path.isdir(self.ext_dir):
+            os.startfile(self.ext_dir)
+
+    def _close(self) -> None:
+        import dataclasses
+
+        want_dismiss = bool(self.dismiss_var.get())
+        if want_dismiss != self.manager.settings.extension_prompt_dismissed:
+            new_settings = dataclasses.replace(
+                self.manager.settings, extension_prompt_dismissed=want_dismiss
+            )
+            self.manager.update_settings(new_settings)
+        self.destroy()
+
+
 class DownloadCard(ctk.CTkFrame):
     """Visual card representing a single download task."""
 
@@ -575,6 +731,7 @@ class DownloadManagerApp(ctk.CTk):
         self._last_clipboard = ""
         self._filter_mode = "all"
         self._closing = False
+        self._ext_dialog: ExtensionOnboardingDialog | None = None
 
         self.manager.on_tasks_changed = self._mark_dirty
 
@@ -616,6 +773,7 @@ class DownloadManagerApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.after(250, self._ui_tick)
+        self.after(900, self._maybe_suggest_extension)
         self.after(1200, self._clipboard_tick)
 
     def _on_browser_add(self, payload: dict) -> None:
@@ -662,6 +820,9 @@ class DownloadManagerApp(ctk.CTk):
         return pending["approved"]
 
     def _handle_pair_request(self, origin: str) -> None:
+        if self._ext_dialog is not None and self._ext_dialog.winfo_exists():
+            self._ext_dialog.destroy()
+            self._ext_dialog = None
         self._show_window()
         approved = messagebox.askyesno(
             "ربط إضافة المتصفح",
@@ -710,21 +871,20 @@ class DownloadManagerApp(ctk.CTk):
                 self._quit()
                 return
 
-    def _open_extension_guide(self) -> None:
-        ext_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "browser_extension")
-        messagebox.showinfo(
-            "تثبيت إضافة المتصفح",
-            "لتثبيت الإضافة في Chrome أو Edge:\n\n"
-            "1. افتح صفحة الإضافات:  chrome://extensions  أو  edge://extensions\n"
-            "2. فعّل «وضع المطور» (Developer mode).\n"
-            "3. اضغط «تحميل إضافة غير مضغوطة» (Load unpacked).\n"
-            "4. اختر المجلد الذي سيفتح الآن: browser_extension\n\n"
-            "بعدها: كل تحميل من المتصفح يذهب تلقائياً للتطبيق، ويمكنك أيضاً\n"
-            "الضغط بزر الفأرة الأيمن على أي رابط أو فيديو ← «تحميل بمدير التحميل».",
-            parent=self,
-        )
-        if sys.platform == "win32" and os.path.isdir(ext_dir):
-            os.startfile(ext_dir)
+    def _maybe_suggest_extension(self) -> None:
+        """On a new PC where no browser extension is paired yet, offer 1-click setup."""
+        if self._closing or not self.winfo_exists():
+            return
+        s = self.manager.settings
+        if not s.trusted_origins and not s.extension_prompt_dismissed:
+            self._open_extension_guide(auto_prompt=True)
+
+    def _open_extension_guide(self, auto_prompt: bool = False) -> None:
+        if self._ext_dialog is not None and self._ext_dialog.winfo_exists():
+            self._ext_dialog.lift()
+            self._ext_dialog.focus_set()
+            return
+        self._ext_dialog = ExtensionOnboardingDialog(self, self.manager, auto_prompt=auto_prompt)
 
     def _build_ui(self) -> None:
         self.grid_columnconfigure(0, weight=1)

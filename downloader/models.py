@@ -151,6 +151,7 @@ class AppSettings:
     minimize_to_tray: bool = True
     notifications: bool = True
     trusted_origins: list[str] = field(default_factory=list)  # paired browser extensions
+    extension_prompt_dismissed: bool = False  # don't auto-suggest extension on startup
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -169,4 +170,5 @@ class AppSettings:
             minimize_to_tray=bool(data.get("minimize_to_tray", True)),
             notifications=bool(data.get("notifications", True)),
             trusted_origins=[str(o) for o in data.get("trusted_origins", []) if o],
+            extension_prompt_dismissed=bool(data.get("extension_prompt_dismissed", False)),
         )

@@ -256,3 +256,25 @@ def remove_dir_if_empty(path: str) -> None:
             os.rmdir(path)
         except OSError:
             pass
+
+
+def resolve_extension_dir(persistent_data_dir: str | None = None) -> str:
+    """Return a permanent on-disk path to ``browser_extension`` (works in source & frozen .exe).
+
+    When packaged as a single-file PyInstaller ``.exe``, ``sys._MEIPASS`` is deleted on
+    exit, so we copy ``browser_extension`` into ``persistent_data_dir`` so Chrome/Edge
+    can keep loading the unpacked extension permanently on the target computer.
+    """
+    import shutil
+
+    if getattr(sys, "frozen", False):
+        next_to_exe = os.path.join(os.path.dirname(sys.executable), "browser_extension")
+        if os.path.isdir(next_to_exe):
+            return next_to_exe
+        bundled = os.path.join(getattr(sys, "_MEIPASS", ""), "browser_extension")
+        if os.path.isdir(bundled) and persistent_data_dir:
+            target = os.path.join(persistent_data_dir, "browser_extension")
+            shutil.copytree(bundled, target, dirs_exist_ok=True)
+            return target
+
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "browser_extension")

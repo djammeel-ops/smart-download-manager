@@ -307,5 +307,42 @@ class MediaAutoRetryAndCleanPartsTests(_Base):
         self.assertFalse(os.path.exists(os.path.join(self.save_dir, ".dm_parts")))
 
 
+class ExtensionOnboardingTests(unittest.TestCase):
+    def test_resolve_extension_dir_in_source_tree(self) -> None:
+        from downloader.utils import resolve_extension_dir
+
+        path = resolve_extension_dir()
+        self.assertTrue(os.path.isfile(os.path.join(path, "manifest.json")))
+
+    def test_resolve_extension_dir_extracts_when_frozen_onefile(self) -> None:
+        from unittest.mock import patch
+        from downloader.utils import resolve_extension_dir
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            meipass = os.path.join(tmp, "_MEI123")
+            bundled_ext = os.path.join(meipass, "browser_extension")
+            os.makedirs(bundled_ext)
+            with open(os.path.join(bundled_ext, "manifest.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"manifest_version": 3}')
+            data_dir = os.path.join(tmp, "appdata")
+            fake_exe = os.path.join(tmp, "bin", "SmartDownloadManager.exe")
+
+            with patch.object(sys, "frozen", True, create=True), patch.object(
+                sys, "_MEIPASS", meipass, create=True
+            ), patch.object(sys, "executable", fake_exe):
+                resolved = resolve_extension_dir(data_dir)
+                self.assertEqual(resolved, os.path.join(data_dir, "browser_extension"))
+                self.assertTrue(os.path.isfile(os.path.join(resolved, "manifest.json")))
+
+    def test_extension_prompt_dismissed_persists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = StateStorage(tmp)
+            s = AppSettings(default_save_dir=tmp, extension_prompt_dismissed=True)
+            storage.save_settings(s)
+            loaded = storage.load_settings(tmp)
+            self.assertTrue(loaded.extension_prompt_dismissed)
+
+
 if __name__ == "__main__":
     unittest.main()
