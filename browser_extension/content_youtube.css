@@ -1,0 +1,84 @@
+/* Smart Download Manager — YouTube button styles */
+#sdm-yt-widget.sdm-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 12px;
+  flex-shrink: 0;
+  font-family: "Roboto", "Segoe UI", Tahoma, sans-serif;
+  direction: rtl;
+  z-index: 2000;
+}
+#sdm-yt-widget.sdm-floating {
+  position: fixed;
+  bottom: 24px;
+  left: 24px;
+  margin: 0;
+  z-index: 2147483000;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  border-radius: 18px;
+}
+#sdm-yt-widget .sdm-btn {
+  height: 36px;
+  border: 0;
+  cursor: pointer;
+  color: #fff;
+  background: #16a34a;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 36px;
+  padding: 0 14px;
+  transition: background 0.15s ease;
+}
+#sdm-yt-widget .sdm-btn:hover { background: #15803d; }
+#sdm-yt-widget .sdm-main { border-radius: 0 18px 18px 0; }
+#sdm-yt-widget .sdm-arrow {
+  border-radius: 18px 0 0 18px;
+  padding: 0 10px;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.35);
+}
+#sdm-yt-widget .sdm-menu {
+  display: none;
+  position: absolute;
+  top: 42px;
+  right: 0;
+  min-width: 180px;
+  background: #212121;
+  border-radius: 10px;
+  padding: 6px 0;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+#sdm-yt-widget.sdm-floating .sdm-menu { top: auto; bottom: 42px; right: auto; left: 0; }
+#sdm-yt-widget .sdm-menu.sdm-open { display: block; }
+#sdm-yt-widget .sdm-item {
+  display: block;
+  width: 100%;
+  text-align: right;
+  background: transparent;
+  color: #f1f1f1;
+  border: 0;
+  padding: 9px 16px;
+  font-size: 14px;
+  cursor: pointer;
+}
+#sdm-yt-widget .sdm-item:hover { background: #3a3a3a; }
+
+#sdm-yt-toast {
+  position: fixed;
+  bottom: 80px;
+  left: 50%;
+  transform: translateX(-50%) translateY(20px);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2147483001;
+  padding: 10px 18px;
+  border-radius: 10px;
+  color: #fff;
+  font: 600 14px "Segoe UI", Tahoma, sans-serif;
+  direction: rtl;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  background: #1f2937;
+}
+#sdm-yt-toast.sdm-show { opacity: 1; transform: translateX(-50%) translateY(0); }
+#sdm-yt-toast.sdm-ok { background: #15803d; }
+#sdm-yt-toast.sdm-bad { background: #b91c1c; }

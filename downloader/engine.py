@@ -14,6 +14,7 @@ import requests
 from .models import AppSettings, DownloadStatus, DownloadTask, SegmentState
 from .storage import StateStorage
 from .utils import (
+    category_for,
     ensure_unique_path,
     extract_filename_from_cd,
     extract_filename_from_url,
@@ -38,6 +39,56 @@ class UrlMetadata:
     supports_ranges: bool
     is_html_login: bool = False
     content_type: str = ""
+
+
+class RateLimiter:
+    """Thread-safe token bucket shared by every download worker.
+
+    ``rate_bps`` of 0 means unlimited. Workers "borrow" bytes and sleep off any debt,
+    so chunks larger than the per-second budget still work at low limits.
+    """
+
+    def __init__(self, rate_bps: int = 0) -> None:
+        self._lock = threading.Lock()
+        self._rate = max(0, int(rate_bps))
+        self._allowance = float(self._rate)
+        self._last = time.monotonic()
+
+    @property
+    def rate(self) -> int:
+        return self._rate
+
+    def set_rate(self, rate_bps: int) -> None:
+        with self._lock:
+            self._rate = max(0, int(rate_bps))
+            self._allowance = float(self._rate)
+            self._last = time.monotonic()
+
+    def consume(self, num_bytes: int, stop_event: threading.Event | None = None) -> None:
+        with self._lock:
+            rate = self._rate
+            if rate <= 0:
+                return
+            now = time.monotonic()
+            # Allow at most ~1 second of burst
+            self._allowance = min(float(rate), self._allowance + (now - self._last) * rate)
+            self._last = now
+            self._allowance -= num_bytes
+            wait = -self._allowance / rate if self._allowance < 0 else 0.0
+        if wait > 0:
+            if stop_event is not None:
+                stop_event.wait(wait)
+            else:
+                time.sleep(wait)
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    """Network hiccups and 5xx/408/429 responses are worth retrying; 4xx are not."""
+    if isinstance(exc, requests.HTTPError):
+        resp = exc.response
+        code = resp.status_code if resp is not None else 0
+        return code >= 500 or code in (408, 425, 429)
+    return isinstance(exc, (requests.RequestException, ConnectionError, TimeoutError))
 
 
 class _TaskRuntime:
@@ -68,6 +119,7 @@ class DownloadManager:
         self._tasks: dict[str, DownloadTask] = {}
         self._runtimes: dict[str, _TaskRuntime] = {}
         self._last_save_time = 0.0
+        self.limiter = RateLimiter(settings.speed_limit_kbps * 1024)
 
         for task in self.storage.load_tasks():
             self._tasks[task.id] = task
@@ -99,6 +151,7 @@ class DownloadManager:
     def update_settings(self, settings: AppSettings) -> None:
         with self._lock:
             self.settings = settings
+        self.limiter.set_rate(settings.speed_limit_kbps * 1024)
         self.storage.save_settings(settings)
         self._schedule_queue()
 
@@ -195,14 +248,21 @@ class DownloadManager:
         headers: dict[str, str] | None = None,
         media_format: str = "best",
     ) -> DownloadTask:
-        """Create a new download task and optionally queue it for execution."""
+        """Create a new download task and optionally queue it for execution.
+
+        When ``save_dir`` is omitted and auto-categorize is enabled, the file goes into
+        a sub-folder of the default directory chosen by its type (Videos, Music, ...).
+        """
+        auto_dir = save_dir is None and self.settings.auto_categorize
         target_dir = save_dir or self.settings.default_save_dir
-        os.makedirs(target_dir, exist_ok=True)
 
         from .media import is_media_url, probe_media
 
         if is_media_url(url):
             info = probe_media(url, media_format)
+            if auto_dir:
+                target_dir = os.path.join(target_dir, "Music" if media_format == "audio" else "Videos")
+            os.makedirs(target_dir, exist_ok=True)
             task = DownloadTask(
                 url=url,
                 save_dir=target_dir,
@@ -230,6 +290,11 @@ class DownloadManager:
             )
 
         chosen_name = sanitize_filename(filename) if filename else meta.filename
+        if auto_dir:
+            category = category_for(chosen_name)
+            if category:
+                target_dir = os.path.join(target_dir, category)
+        os.makedirs(target_dir, exist_ok=True)
         chosen_name = ensure_unique_path(target_dir, chosen_name)
 
         segments_count = num_segments or self.settings.segments_per_download
@@ -529,6 +594,8 @@ class DownloadManager:
 
         opts = build_ydl_options(task.save_dir, task.media_format)
         opts["progress_hooks"] = [hook]
+        if self.limiter.rate > 0:
+            opts["ratelimit"] = self.limiter.rate
 
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -580,6 +647,42 @@ class DownloadManager:
             self._notify()
 
     def _download_segment(
+        self, task: DownloadTask, seg: SegmentState, runtime: _TaskRuntime
+    ) -> None:
+        """Download a segment, automatically retrying transient network failures.
+
+        Each retry resumes from the last byte written (when the server supports
+        ranges). The retry counter resets whenever an attempt made progress, so a
+        flaky-but-working connection never exhausts the budget.
+        """
+        attempts = 0
+        while True:
+            before = seg.downloaded_bytes
+            try:
+                self._download_segment_once(task, seg, runtime)
+                if attempts:
+                    task.error_message = ""
+                return
+            except Exception as exc:
+                if runtime.stop_event.is_set():
+                    return
+                if not _is_retryable(exc):
+                    raise
+                if seg.downloaded_bytes > before:
+                    attempts = 0
+                attempts += 1
+                max_retries = self.settings.max_retries
+                if attempts > max_retries:
+                    raise
+                delay = min(30.0, self.retry_base_delay * (2 ** (attempts - 1)))
+                task.error_message = f"انقطع الاتصال — إعادة المحاولة {attempts}/{max_retries}..."
+                self._notify()
+                if runtime.stop_event.wait(delay):
+                    return
+
+    retry_base_delay = 1.0
+
+    def _download_segment_once(
         self, task: DownloadTask, seg: SegmentState, runtime: _TaskRuntime
     ) -> None:
         if runtime.stop_event.is_set():
@@ -634,7 +737,15 @@ class DownloadManager:
                     with runtime.lock:
                         seg.downloaded_bytes += chunk_len
                         task.downloaded_size += chunk_len
+                    self.limiter.consume(chunk_len, runtime.stop_event)
 
+        if runtime.stop_event.is_set():
+            return
+        if seg.total_bytes > 0 and seg.downloaded_bytes < seg.total_bytes:
+            # Connection closed early without an error: treat as retryable drop.
+            raise requests.ConnectionError(
+                f"segment {seg.index} ended early ({seg.downloaded_bytes}/{seg.total_bytes} bytes)"
+            )
         seg.completed = True
 
     def _merge_parts(self, task: DownloadTask) -> None:

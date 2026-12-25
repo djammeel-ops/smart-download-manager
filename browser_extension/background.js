@@ -11,11 +11,17 @@ async function getSettings() {
 }
 
 async function isAppRunning() {
+  return (await pingApp()).ok;
+}
+
+async function pingApp() {
   try {
     const r = await fetch(`${APP}/ping`, { method: "GET" });
-    return r.ok;
+    if (!r.ok) return { ok: false, paired: false };
+    const data = await r.json().catch(() => ({}));
+    return { ok: true, paired: !!data.paired };
   } catch (e) {
-    return false;
+    return { ok: false, paired: false };
   }
 }
 
@@ -54,17 +60,28 @@ async function sendToApp({ url, filename = "", referrer = "", quality }) {
   if (referrer) headers["Referer"] = referrer;
   headers["User-Agent"] = navigator.userAgent;
 
-  const r = await fetch(`${APP}/add`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-DM-Client": "extension" },
-    body: JSON.stringify({
-      url,
-      filename,
-      headers,
-      media_format: quality || settings.quality,
-    }),
-  });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  let r;
+  try {
+    r = await fetch(`${APP}/add`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-DM-Client": "extension" },
+      body: JSON.stringify({
+        url,
+        filename,
+        headers,
+        media_format: quality || settings.quality,
+      }),
+    });
+  } catch (e) {
+    throw new Error("التطبيق غير مُشغّل — شغّل مدير التحميل أولاً");
+  }
+  if (!r.ok) {
+    const data = await r.json().catch(() => ({}));
+    if (data.error === "not_paired") {
+      throw new Error("لم تتم الموافقة على ربط الإضافة — وافق على الطلب في نافذة التطبيق");
+    }
+    throw new Error(data.error || `HTTP ${r.status}`);
+  }
   return true;
 }
 
@@ -72,13 +89,13 @@ async function sendToApp({ url, filename = "", referrer = "", quality }) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     if (msg.type === "ping") {
-      sendResponse({ ok: await isAppRunning() });
+      sendResponse(await pingApp());
     } else if (msg.type === "send") {
       try {
         await sendToApp(msg);
         sendResponse({ ok: true });
       } catch (e) {
-        sendResponse({ ok: false, error: String(e) });
+        sendResponse({ ok: false, error: e.message || String(e) });
       }
     }
   })();
@@ -117,7 +134,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await sendToApp({ url, referrer: info.pageUrl || "" });
     notify("مدير التحميل الذكي", "تم إرسال الرابط إلى التطبيق ✅");
   } catch (e) {
-    notify("مدير التحميل الذكي", "التطبيق غير مُشغّل. شغّل مدير التحميل ثم أعد المحاولة.");
+    notify("مدير التحميل الذكي", e.message || String(e));
   }
 });
 

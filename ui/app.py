@@ -236,6 +236,10 @@ class AddDownloadDialog(ctk.CTkToplevel):
             return
 
         save_dir = self.save_dir_var.get().strip() or self.manager.settings.default_save_dir
+        # Leaving the default folder lets the engine auto-sort into category sub-folders.
+        save_dir_arg = None if os.path.normcase(os.path.abspath(save_dir)) == os.path.normcase(
+            os.path.abspath(self.manager.settings.default_save_dir)
+        ) else save_dir
         filename = self.filename_var.get().strip() or None
         num_segments = int(self.segments_var.get())
         media_format = self._format_labels.get(self.quality_var.get(), "best")
@@ -247,7 +251,7 @@ class AddDownloadDialog(ctk.CTkToplevel):
             try:
                 self.manager.add_download(
                     url=url,
-                    save_dir=save_dir,
+                    save_dir=save_dir_arg,
                     filename=filename,
                     num_segments=num_segments,
                     start_immediately=start_immediately,
@@ -276,13 +280,14 @@ class SettingsDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.manager = manager
         self.title("إعدادات التطبيق")
-        self.geometry("480x320")
+        self.geometry("540x600")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
         self.grid_columnconfigure(1, weight=1)
 
         s = manager.settings
+        self._trusted = list(s.trusted_origins)
 
         ctk.CTkLabel(self, text="مجلد التحميل الافتراضي:").grid(
             row=0, column=0, sticky="w", padx=20, pady=(20, 8)
@@ -317,8 +322,51 @@ class SettingsDialog(ctk.CTkToplevel):
             self, variable=self.theme_var, values=["Dark", "Light", "System"]
         ).grid(row=3, column=1, sticky="w", padx=8, pady=8)
 
+        ctk.CTkLabel(self, text="حد السرعة (KB/s، 0 = بدون حد):").grid(
+            row=4, column=0, sticky="w", padx=20, pady=8
+        )
+        self.speed_var = tk.StringVar(value=str(s.speed_limit_kbps))
+        ctk.CTkEntry(self, textvariable=self.speed_var, width=120).grid(
+            row=4, column=1, sticky="w", padx=8, pady=8
+        )
+
+        ctk.CTkLabel(self, text="إعادة المحاولة عند انقطاع الشبكة:").grid(
+            row=5, column=0, sticky="w", padx=20, pady=8
+        )
+        self.retries_var = tk.StringVar(value=str(s.max_retries))
+        ctk.CTkOptionMenu(
+            self, variable=self.retries_var, values=["0", "3", "5", "10", "20", "50"]
+        ).grid(row=5, column=1, sticky="w", padx=8, pady=8)
+
+        self.categorize_var = tk.BooleanVar(value=s.auto_categorize)
+        ctk.CTkSwitch(
+            self,
+            text="ترتيب الملفات تلقائياً في مجلدات (فيديو، موسيقى، برامج...)",
+            variable=self.categorize_var,
+        ).grid(row=6, column=0, columnspan=3, sticky="w", padx=20, pady=6)
+
+        self.tray_var = tk.BooleanVar(value=s.minimize_to_tray)
+        ctk.CTkSwitch(
+            self, text="عند الإغلاق: الاستمرار في الخلفية (أيقونة بجانب الساعة)", variable=self.tray_var
+        ).grid(row=7, column=0, columnspan=3, sticky="w", padx=20, pady=6)
+
+        self.notify_var = tk.BooleanVar(value=s.notifications)
+        ctk.CTkSwitch(
+            self, text="إشعارات Windows عند اكتمال أو فشل التحميل", variable=self.notify_var
+        ).grid(row=8, column=0, columnspan=3, sticky="w", padx=20, pady=6)
+
+        self.unpair_btn = ctk.CTkButton(
+            self,
+            text=f"إلغاء ربط إضافات المتصفح ({len(self._trusted)})",
+            fg_color="#7c2d12",
+            hover_color="#9a3412",
+            command=self._unpair,
+            state="normal" if self._trusted else "disabled",
+        )
+        self.unpair_btn.grid(row=9, column=0, columnspan=3, sticky="w", padx=20, pady=(10, 4))
+
         btn_row = ctk.CTkFrame(self, fg_color="transparent")
-        btn_row.grid(row=4, column=0, columnspan=3, sticky="ew", padx=20, pady=(28, 16))
+        btn_row.grid(row=10, column=0, columnspan=3, sticky="ew", padx=20, pady=(20, 16))
         btn_row.grid_columnconfigure((0, 1), weight=1)
 
         ctk.CTkButton(btn_row, text="إلغاء", fg_color="#4b5563", command=self.destroy).grid(
@@ -333,13 +381,30 @@ class SettingsDialog(ctk.CTkToplevel):
         if chosen:
             self.dir_var.set(chosen)
 
+    def _unpair(self) -> None:
+        self._trusted = []
+        self.unpair_btn.configure(text="إلغاء ربط إضافات المتصفح (0)", state="disabled")
+
     def _save(self) -> None:
-        new_settings = AppSettings(
+        import dataclasses
+
+        try:
+            speed = max(0, int(float(self.speed_var.get().strip() or "0")))
+        except ValueError:
+            messagebox.showerror("خطأ", "حد السرعة يجب أن يكون رقماً (KB/s).", parent=self)
+            return
+        new_settings = dataclasses.replace(
+            self.manager.settings,
             default_save_dir=self.dir_var.get().strip() or self.manager.settings.default_save_dir,
             max_concurrent_downloads=int(self.concurrent_var.get()),
             segments_per_download=int(self.segments_var.get()),
-            clipboard_monitor=self.manager.settings.clipboard_monitor,
             appearance_mode=self.theme_var.get(),
+            speed_limit_kbps=speed,
+            max_retries=int(self.retries_var.get()),
+            auto_categorize=bool(self.categorize_var.get()),
+            minimize_to_tray=bool(self.tray_var.get()),
+            notifications=bool(self.notify_var.get()),
+            trusted_origins=list(self._trusted),
         )
         ctk.set_appearance_mode(new_settings.appearance_mode)
         self.manager.update_settings(new_settings)
@@ -507,22 +572,41 @@ class DownloadManagerApp(ctk.CTk):
         self._cards: dict[str, DownloadCard] = {}
         self._last_clipboard = ""
         self._filter_mode = "all"
+        self._closing = False
 
         self.manager.on_tasks_changed = self._mark_dirty
 
         import queue
 
         self._ui_events: queue.Queue = queue.Queue()
+        self._pair_lock = threading.Lock()
+        self._pending_pairs: dict[str, dict] = {}
+        self._last_status: dict[str, DownloadStatus] = {t.id: t.status for t in manager.get_tasks()}
+        self._tray_hint_shown = False
         self.bridge = None
         self._bridge_status = "إضافة المتصفح: غير متصلة (المنفذ مشغول)"
         try:
             from downloader.bridge import BrowserBridge
 
-            self.bridge = BrowserBridge(on_add=self._on_browser_add)
+            self.bridge = BrowserBridge(
+                on_add=self._on_browser_add,
+                is_trusted=self._is_trusted_origin,
+                request_pairing=self._request_pairing,
+            )
             self.bridge.start()
             self._bridge_status = f"🔗 جاهز لاستقبال الروابط من المتصفح (المنفذ {self.bridge.port})"
         except OSError:
             pass
+
+        from ui.tray import create_tray
+
+        self.tray = create_tray(
+            on_show=lambda: self._ui_events.put(("focus", None)),
+            on_add=lambda: self._ui_events.put(("add", None)),
+            on_pause_all=self.manager.pause_all,
+            on_resume_all=self.manager.resume_all,
+            on_quit=lambda: self._ui_events.put(("quit", None)),
+        )
 
         self._build_ui()
         self._refresh_list()
@@ -550,18 +634,66 @@ class DownloadManagerApp(ctk.CTk):
         threading.Thread(target=_worker, daemon=True).start()
         self._ui_events.put(("focus", None))
 
+    # ---- Browser extension pairing (called from bridge server threads) ----
+    def _is_trusted_origin(self, origin: str) -> bool:
+        return origin in self.manager.settings.trusted_origins
+
+    def _request_pairing(self, origin: str) -> bool:
+        with self._pair_lock:
+            pending = self._pending_pairs.get(origin)
+            if pending is None:
+                pending = {"event": threading.Event(), "approved": False}
+                self._pending_pairs[origin] = pending
+                self._ui_events.put(("pair", origin))
+        pending["event"].wait(timeout=120)
+        return pending["approved"]
+
+    def _handle_pair_request(self, origin: str) -> None:
+        self._show_window()
+        approved = messagebox.askyesno(
+            "ربط إضافة المتصفح",
+            "إضافة متصفح تطلب إرسال روابط إلى التطبيق:\n\n"
+            f"{origin}\n\n"
+            "وافق فقط إذا كانت هذه إضافة «مدير التحميل الذكي» وقد ضغطت للتو على تحميل.\n"
+            "سيتم تذكّر الموافقة ولن يُطلب منك ذلك مجدداً.",
+            parent=self,
+        )
+        if approved and origin not in self.manager.settings.trusted_origins:
+            self.manager.settings.trusted_origins.append(origin)
+            self.manager.update_settings(self.manager.settings)
+        with self._pair_lock:
+            pending = self._pending_pairs.pop(origin, None)
+        if pending:
+            pending["approved"] = approved
+            pending["event"].set()
+
+    def _show_window(self) -> None:
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.after(300, lambda: self.attributes("-topmost", False))
+
+    def _notify_user(self, title: str, message: str) -> None:
+        if self.tray and self.manager.settings.notifications:
+            self.tray.notify(title, message)
+
     def _process_ui_events(self) -> None:
         while not self._ui_events.empty():
             kind, data = self._ui_events.get_nowait()
             if kind == "focus":
-                self.deiconify()
-                self.lift()
-                self.attributes("-topmost", True)
-                self.after(300, lambda: self.attributes("-topmost", False))
+                self._show_window()
             elif kind == "added":
                 self.status_bar.configure(text=f"✅ تمت إضافة: {data}")
             elif kind == "error":
                 messagebox.showerror("تعذر إضافة التحميل", data, parent=self)
+            elif kind == "pair":
+                self._handle_pair_request(data)
+            elif kind == "add":
+                self._show_window()
+                self._open_add_dialog()
+            elif kind == "quit":
+                self._quit()
+                return
 
     def _open_extension_guide(self) -> None:
         ext_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "browser_extension")
@@ -682,7 +814,11 @@ class DownloadManagerApp(ctk.CTk):
         self._dirty = True
 
     def _ui_tick(self) -> None:
+        if self._closing:
+            return
         self._process_ui_events()
+        if self._closing:
+            return
         if self._dirty:
             self._dirty = False
             self._refresh_list()
@@ -759,11 +895,29 @@ class DownloadManagerApp(ctk.CTk):
 
         active_tasks = [t for t in all_tasks if t.status == DownloadStatus.DOWNLOADING]
         total_speed = sum(t.speed_bps for t in active_tasks)
+
+        # Desktop notifications on status transitions
+        for t in all_tasks:
+            prev = self._last_status.get(t.id)
+            if prev is not None and prev != t.status:
+                if t.status == DownloadStatus.COMPLETED:
+                    self._notify_user("✅ اكتمل التحميل", t.filename)
+                elif t.status == DownloadStatus.FAILED:
+                    self._notify_user("❌ فشل التحميل", f"{t.filename}\n{t.error_message}")
+            self._last_status[t.id] = t.status
+
+        if self.tray:
+            self.tray.set_tooltip(
+                f"مدير التحميل الذكي — نشط: {len(active_tasks)}  |  {format_speed(total_speed)}"
+            )
+
+        limit = self.manager.settings.speed_limit_kbps
+        limit_str = f"  |  ⏱ حد السرعة: {limit} KB/s" if limit > 0 else ""
         self.status_bar.configure(
             text=(
                 f"إجمالي المهام: {len(all_tasks)}  |  "
                 f"نشط: {len(active_tasks)}  |  "
-                f"السرعة الكلية: {format_speed(total_speed)}  |  {self._bridge_status}"
+                f"السرعة الكلية: {format_speed(total_speed)}{limit_str}  |  {self._bridge_status}"
             )
         )
 
@@ -778,10 +932,33 @@ class DownloadManagerApp(ctk.CTk):
         AddDownloadDialog(self, self.manager, initial_url=initial)
 
     def _on_close(self) -> None:
+        """Window X button: hide to tray (if enabled) so downloads keep running."""
+        if self.tray and self.manager.settings.minimize_to_tray:
+            self.withdraw()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self.tray.notify(
+                    "مدير التحميل الذكي",
+                    "التطبيق يعمل في الخلفية. استخدم الأيقونة بجانب الساعة لإظهاره أو للخروج.",
+                )
+            return
+        self._quit()
+
+    def _quit(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        # Unblock any extension still waiting for a pairing answer
+        with self._pair_lock:
+            for pending in self._pending_pairs.values():
+                pending["event"].set()
+            self._pending_pairs.clear()
         if self.bridge:
             try:
                 self.bridge.stop()
             except Exception:
                 pass
+        if self.tray:
+            self.tray.stop()
         self.manager.shutdown()
         self.destroy()

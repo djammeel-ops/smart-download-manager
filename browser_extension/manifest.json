@@ -1,11 +1,19 @@
 {
   "manifest_version": 3,
   "name": "Smart Download Manager — مدير التحميل الذكي",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "إرسال التحميلات وفيديوهات يوتيوب مباشرة إلى تطبيق مدير التحميل الذكي.",
   "permissions": ["downloads", "contextMenus", "cookies", "storage", "notifications", "tabs"],
   "host_permissions": ["<all_urls>", "http://127.0.0.1:6801/*"],
   "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["content_youtube.js"],
+      "css": ["content_youtube.css"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_popup": "popup.html",
     "default_title": "مدير التحميل الذكي",

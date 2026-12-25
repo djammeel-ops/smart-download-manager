@@ -145,6 +145,12 @@ class AppSettings:
     segments_per_download: int = 4
     clipboard_monitor: bool = False
     appearance_mode: str = "Dark"
+    speed_limit_kbps: int = 0  # 0 = unlimited (applies to all downloads combined)
+    max_retries: int = 5  # automatic retries per segment on network errors
+    auto_categorize: bool = False  # sort files into Videos/Music/Programs/... subfolders
+    minimize_to_tray: bool = True
+    notifications: bool = True
+    trusted_origins: list[str] = field(default_factory=list)  # paired browser extensions
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -157,4 +163,10 @@ class AppSettings:
             segments_per_download=max(1, min(16, int(data.get("segments_per_download", 4)))),
             clipboard_monitor=bool(data.get("clipboard_monitor", False)),
             appearance_mode=data.get("appearance_mode", "Dark"),
+            speed_limit_kbps=max(0, int(data.get("speed_limit_kbps", 0) or 0)),
+            max_retries=max(0, min(50, int(data.get("max_retries", 5)))),
+            auto_categorize=bool(data.get("auto_categorize", False)),
+            minimize_to_tray=bool(data.get("minimize_to_tray", True)),
+            notifications=bool(data.get("notifications", True)),
+            trusted_origins=[str(o) for o in data.get("trusted_origins", []) if o],
         )

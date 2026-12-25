@@ -128,3 +128,22 @@ def parse_curl_or_headers(raw_text: str) -> tuple[str | None, dict[str, str]]:
             headers["Cookie"] = line
 
     return extracted_url, headers
+
+
+_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "Videos": (".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".mpg", ".mpeg", ".3gp", ".ts"),
+    "Music": (".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma"),
+    "Programs": (".exe", ".msi", ".msix", ".apk", ".dmg", ".deb", ".rpm", ".appx", ".bat"),
+    "Compressed": (".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", ".tgz"),
+    "Documents": (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".epub", ".csv", ".odt", ".rtf"),
+    "Images": (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".tiff", ".heic", ".ico"),
+}
+
+
+def category_for(filename: str) -> str:
+    """Return a sub-folder name (e.g. "Videos") for a filename, or "" if unknown."""
+    ext = os.path.splitext(filename or "")[1].lower()
+    for category, extensions in _CATEGORIES.items():
+        if ext in extensions:
+            return category
+    return ""

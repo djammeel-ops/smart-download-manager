@@ -18,9 +18,12 @@ const $ = (id) => document.getElementById(id);
   $("url").textContent = url;
 
   const ping = await chrome.runtime.sendMessage({ type: "ping" });
-  if (ping?.ok) {
+  if (ping?.ok && ping.paired) {
     $("status").textContent = "✅ التطبيق يعمل ومتصل";
     $("status").className = "status ok";
+  } else if (ping?.ok) {
+    $("status").textContent = "🔗 التطبيق يعمل — عند أول إرسال وافق على طلب ربط الإضافة في نافذة التطبيق";
+    $("status").className = "status warn";
   } else {
     $("status").textContent = "❌ التطبيق غير مُشغّل — شغّل مدير التحميل أولاً";
     $("status").className = "status bad";

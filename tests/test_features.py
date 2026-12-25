@@ -1,0 +1,232 @@
+"""Tests for retry, speed limiting, auto-categorize and browser-bridge pairing."""
+
+from __future__ import annotations
+
+from http.server import ThreadingHTTPServer
+import http.client
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+
+from downloader.bridge import BrowserBridge
+from downloader.engine import DownloadManager, RateLimiter
+from downloader.models import AppSettings, DownloadStatus
+from downloader.storage import StateStorage
+from downloader.utils import category_for
+try:
+    from test_engine import PAYLOAD, _RangeTestHandler  # `unittest discover -s tests`
+except ImportError:  # pragma: no cover - run as package
+    from tests.test_engine import PAYLOAD, _RangeTestHandler
+
+
+class _FlakyHandler(_RangeTestHandler):
+    """Drops the connection half-way through the first ``fail_count`` GET responses."""
+
+    fail_count = 0
+    _lock = threading.Lock()
+
+    def _write_throttled(self, data: bytes) -> None:
+        cls = type(self)
+        with cls._lock:
+            should_fail = cls.fail_count > 0
+            if should_fail:
+                cls.fail_count -= 1
+        if should_fail:
+            try:
+                self.wfile.write(data[: len(data) // 2])
+                self.wfile.flush()
+            except OSError:
+                pass
+            self.close_connection = True
+            return
+        super()._write_throttled(data)
+
+
+class _Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.save_dir = os.path.join(self.tmp.name, "downloads")
+        os.makedirs(self.save_dir, exist_ok=True)
+        self.storage = StateStorage(os.path.join(self.tmp.name, "data"))
+        self.settings = AppSettings(default_save_dir=self.save_dir, segments_per_download=4)
+        self.manager = DownloadManager(self.storage, self.settings)
+        self.manager.retry_base_delay = 0.05
+        self.servers: list[ThreadingHTTPServer] = []
+
+    def tearDown(self) -> None:
+        self.manager.shutdown()
+        for s in self.servers:
+            s.shutdown()
+            s.server_close()
+        self.tmp.cleanup()
+
+    def _serve(self, handler_cls) -> str:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}/file.bin"
+
+    def _wait_status(self, task_id: str, status: DownloadStatus, timeout: float = 15.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            task = self.manager.get_task(task_id)
+            if task.status == status:
+                return True
+            if task.status == DownloadStatus.FAILED and status != DownloadStatus.FAILED:
+                return False
+            time.sleep(0.05)
+        return False
+
+
+class RetryTests(_Base):
+    def test_recovers_from_dropped_connections(self) -> None:
+        class Handler(_FlakyHandler):
+            fail_count = 3
+
+        url = self._serve(Handler)
+        task = self.manager.add_download(url)
+        self.assertTrue(self._wait_status(task.id, DownloadStatus.COMPLETED), task.error_message)
+        with open(task.file_path, "rb") as fh:
+            self.assertEqual(fh.read(), PAYLOAD)
+
+    def test_fails_when_retries_disabled(self) -> None:
+        class Handler(_FlakyHandler):
+            fail_count = 1000
+
+        self.manager.settings.max_retries = 0
+        url = self._serve(Handler)
+        task = self.manager.add_download(url, num_segments=1)
+        self.assertTrue(self._wait_status(task.id, DownloadStatus.FAILED))
+
+
+class SpeedLimitTests(_Base):
+    def test_rate_limiter_throttles(self) -> None:
+        limiter = RateLimiter(200 * 1024)  # 200 KB/s, 1 s burst
+        start = time.monotonic()
+        for _ in range(10):
+            limiter.consume(64 * 1024)  # 640 KB total -> ~2.2 s after the burst
+        elapsed = time.monotonic() - start
+        self.assertGreater(elapsed, 1.8)
+        self.assertLess(elapsed, 4.0)
+
+    def test_unlimited_is_instant(self) -> None:
+        limiter = RateLimiter(0)
+        start = time.monotonic()
+        for _ in range(1000):
+            limiter.consume(1024 * 1024)
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_download_respects_limit(self) -> None:
+        url = self._serve(_RangeTestHandler)
+        self.manager.update_settings(
+            AppSettings(default_save_dir=self.save_dir, segments_per_download=4, speed_limit_kbps=1024)
+        )
+        start = time.monotonic()
+        task = self.manager.add_download(url)
+        self.assertTrue(self._wait_status(task.id, DownloadStatus.COMPLETED, timeout=20))
+        # 2.5 MB at 1 MB/s with a 1 s burst => at least ~1.4 s
+        self.assertGreater(time.monotonic() - start, 1.3)
+        with open(task.file_path, "rb") as fh:
+            self.assertEqual(fh.read(), PAYLOAD)
+
+
+class CategorizeTests(_Base):
+    def test_category_for(self) -> None:
+        self.assertEqual(category_for("movie.MKV"), "Videos")
+        self.assertEqual(category_for("setup.exe"), "Programs")
+        self.assertEqual(category_for("archive.7z"), "Compressed")
+        self.assertEqual(category_for("song.mp3"), "Music")
+        self.assertEqual(category_for("file.unknownext"), "")
+
+    def test_auto_categorize_places_file_in_subfolder(self) -> None:
+        url = self._serve(_RangeTestHandler)  # serves "sample_file.bin" -> no category
+        self.manager.settings.auto_categorize = True
+        task = self.manager.add_download(url, filename="clip.mp4")
+        self.assertEqual(task.save_dir, os.path.join(self.save_dir, "Videos"))
+        self.assertTrue(self._wait_status(task.id, DownloadStatus.COMPLETED))
+        self.assertTrue(os.path.exists(os.path.join(self.save_dir, "Videos", "clip.mp4")))
+
+    def test_explicit_dir_is_not_categorized(self) -> None:
+        url = self._serve(_RangeTestHandler)
+        self.manager.settings.auto_categorize = True
+        task = self.manager.add_download(url, save_dir=self.save_dir, filename="clip.mp4", start_immediately=False)
+        self.assertEqual(task.save_dir, self.save_dir)
+
+
+class BridgePairingTests(unittest.TestCase):
+    ORIGIN = "chrome-extension://abcdefghijklmnop"
+
+    def setUp(self) -> None:
+        self.added: list[dict] = []
+        self.trusted: set[str] = set()
+        self.pair_answer = False
+        self.pair_calls: list[str] = []
+
+        def request_pairing(origin: str) -> bool:
+            self.pair_calls.append(origin)
+            if self.pair_answer:
+                self.trusted.add(origin)
+            return self.pair_answer
+
+        self.bridge = BrowserBridge(
+            on_add=self.added.append,
+            port=0,
+            is_trusted=lambda o: o in self.trusted,
+            request_pairing=request_pairing,
+        )
+        self.bridge.start()
+
+    def tearDown(self) -> None:
+        self.bridge.stop()
+
+    def _post(self, origin: str | None, body: dict | None = None) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.bridge.port, timeout=5)
+        headers = {"Content-Type": "application/json", "X-DM-Client": "extension"}
+        if origin:
+            headers["Origin"] = origin
+        conn.request("POST", "/add", body=json.dumps(body or {"url": "https://example.com/a.zip"}), headers=headers)
+        resp = conn.getresponse()
+        data = json.loads(resp.read() or b"{}")
+        conn.close()
+        return resp.status, data
+
+    def test_web_page_origin_rejected(self) -> None:
+        status, _ = self._post("https://evil.example")
+        self.assertEqual(status, 403)
+        self.assertEqual(self.added, [])
+        self.assertEqual(self.pair_calls, [])
+
+    def test_missing_origin_rejected(self) -> None:
+        status, _ = self._post(None)
+        self.assertEqual(status, 403)
+
+    def test_unpaired_extension_denied(self) -> None:
+        self.pair_answer = False
+        status, data = self._post(self.ORIGIN)
+        self.assertEqual(status, 403)
+        self.assertEqual(data.get("error"), "not_paired")
+        self.assertEqual(self.added, [])
+
+    def test_pairing_then_trusted(self) -> None:
+        self.pair_answer = True
+        status, _ = self._post(self.ORIGIN)
+        self.assertEqual(status, 200)
+        status, _ = self._post(self.ORIGIN)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.added), 2)
+        self.assertEqual(self.pair_calls, [self.ORIGIN])  # asked only once
+
+    def test_ping_reports_paired(self) -> None:
+        self.trusted.add(self.ORIGIN)
+        conn = http.client.HTTPConnection("127.0.0.1", self.bridge.port, timeout=5)
+        conn.request("GET", "/ping", headers={"Origin": self.ORIGIN})
+        data = json.loads(conn.getresponse().read())
+        conn.close()
+        self.assertTrue(data["paired"])
+
+
+if __name__ == "__main__":
+    unittest.main()
