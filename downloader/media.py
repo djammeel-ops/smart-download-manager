@@ -87,7 +87,13 @@ def build_ydl_options(save_dir: str, media_format: str) -> dict:
     elif ffmpeg:
         height = {"1080": 1080, "720": 720, "480": 480}.get(media_format)
         limit = f"[height<={height}]" if height else ""
-        opts["format"] = f"bv*{limit}+ba/b{limit}/b"
+        # Prefer H.264 (avc1) + AAC (m4a) so the resulting MP4 plays in all Windows/mobile players
+        opts["format"] = (
+            f"bv*[vcodec^=avc1]{limit}+ba[ext=m4a]/"
+            f"bv*[vcodec^=avc1]{limit}+ba/"
+            f"b[ext=mp4]{limit}/"
+            f"bv*{limit}+ba/b{limit}/b"
+        )
         opts["merge_output_format"] = "mp4"
     else:
         # Without ffmpeg we can only download single-file (progressive) formats
