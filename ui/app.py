@@ -32,6 +32,28 @@ STATUS_LABELS: dict[DownloadStatus, tuple[str, str]] = {
 }
 
 
+def _app_ico_path() -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(base, "ui", "assets", "app.ico")
+
+
+def _apply_window_icon(window: tk.Misc) -> None:
+    """Apply app.ico to main window & CTkToplevels (re-asserting after CTk's 200ms override)."""
+    ico = _app_ico_path()
+    if not os.path.isfile(ico):
+        return
+
+    def _set() -> None:
+        try:
+            if window.winfo_exists():
+                window.wm_iconbitmap(ico)
+        except Exception:
+            pass
+
+    _set()
+    window.after(260, _set)
+
+
 class AddDownloadDialog(ctk.CTkToplevel):
     """Modal dialog for adding a new download URL."""
 
@@ -48,6 +70,7 @@ class AddDownloadDialog(ctk.CTkToplevel):
         self.geometry("620x500")
         self.resizable(False, False)
         self.transient(parent)
+        _apply_window_icon(self)
         self.grab_set()
 
         self.grid_columnconfigure(1, weight=1)
@@ -284,6 +307,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self.geometry("540x600")
         self.resizable(False, False)
         self.transient(parent)
+        _apply_window_icon(self)
         self.grab_set()
         self.grid_columnconfigure(1, weight=1)
 
@@ -431,6 +455,7 @@ class ExtensionOnboardingDialog(ctk.CTkToplevel):
         self.geometry("600x430")
         self.resizable(False, False)
         self.transient(parent)
+        _apply_window_icon(self)
         self.after(250, lambda: self.grab_set() if self.winfo_exists() else None)
         self.grid_columnconfigure(0, weight=1)
 
@@ -725,6 +750,7 @@ class DownloadManagerApp(ctk.CTk):
         self.title("مدير التحميل الذكي — Smart Download Manager")
         self.geometry("920x620")
         self.minsize(760, 480)
+        _apply_window_icon(self)
 
         self._dirty = False
         self._cards: dict[str, DownloadCard] = {}

@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import Callable
 
-ICON_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "browser_extension",
-    "icons",
-    "icon128.png",
-)
+
+def _resolve_tray_icon_path() -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for rel in (
+        os.path.join("ui", "assets", "icon256.png"),
+        os.path.join("browser_extension", "icons", "icon128.png"),
+    ):
+        candidate = os.path.join(base, rel)
+        if os.path.isfile(candidate):
+            return candidate
+    return os.path.join(base, "ui", "assets", "icon256.png")
+
+
+ICON_PATH = _resolve_tray_icon_path()
 
 
 class TrayIcon:
