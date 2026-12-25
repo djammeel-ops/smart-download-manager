@@ -63,7 +63,7 @@ def build_ydl_options(
 ) -> dict:
     import os
 
-    from .utils import sanitize_filename
+    from .utils import ensure_hidden_dir, sanitize_filename
 
     ffmpeg = ffmpeg_path()
     if filename:
@@ -82,15 +82,16 @@ def build_ydl_options(
         "no_warnings": True,
         "noprogress": True,
         "concurrent_fragment_downloads": 8,
-        "http_chunk_size": 5 * 1024 * 1024,  # 5 MB chunks bypass YouTube per-stream throttling
+        "http_chunk_size": 10 * 1024 * 1024,  # 10 MB chunks bypass YouTube throttling with fewer reconnects
         "buffersize": 1024 * 1024,
-        "socket_timeout": 20,
+        "socket_timeout": 30,
         "retries": 10,
         "fragment_retries": 10,
+        "extractor_retries": 5,
+        "file_access_retries": 10,  # avoid Windows Defender transient file-lock failures on .part rename
     }
     if save_dir and save_dir != ".":
-        temp_dir = os.path.join(save_dir, ".dm_parts")
-        os.makedirs(temp_dir, exist_ok=True)
+        temp_dir = ensure_hidden_dir(os.path.join(save_dir, ".dm_parts"))
         opts["paths"] = {"home": save_dir, "temp": temp_dir}
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg

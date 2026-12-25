@@ -15,9 +15,11 @@ from .models import AppSettings, DownloadStatus, DownloadTask, SegmentState
 from .storage import StateStorage
 from .utils import (
     category_for,
+    ensure_hidden_dir,
     ensure_unique_path,
     extract_filename_from_cd,
     extract_filename_from_url,
+    remove_dir_if_empty,
     sanitize_filename,
 )
 
@@ -344,16 +346,15 @@ class DownloadManager:
         return segments
 
     def _parts_dir(self, task: DownloadTask) -> str:
-        path = os.path.join(task.save_dir, ".dm_parts")
-        os.makedirs(path, exist_ok=True)
-        return path
+        return ensure_hidden_dir(os.path.join(task.save_dir, ".dm_parts"))
 
     def _part_file_path(self, task: DownloadTask, seg_index: int) -> str:
         return os.path.join(self._parts_dir(task), f"{task.id}.part.{seg_index}")
 
     def _cleanup_parts(self, task: DownloadTask) -> None:
+        parts_dir = os.path.join(task.save_dir, ".dm_parts")
         for seg in task.segments:
-            p = self._part_file_path(task, seg.index)
+            p = os.path.join(parts_dir, f"{task.id}.part.{seg.index}")
             if os.path.exists(p):
                 try:
                     os.remove(p)
@@ -361,7 +362,6 @@ class DownloadManager:
                     pass
         if task.kind == "media" and task.filename:
             stem = os.path.splitext(task.filename)[0]
-            parts_dir = os.path.join(task.save_dir, ".dm_parts")
             for folder in (parts_dir, task.save_dir):
                 if not os.path.isdir(folder):
                     continue
@@ -372,6 +372,7 @@ class DownloadManager:
                             os.remove(os.path.join(folder, entry))
                         except OSError:
                             pass
+        remove_dir_if_empty(parts_dir)
 
     def _schedule_queue(self) -> None:
         with self._lock:
@@ -429,7 +430,7 @@ class DownloadManager:
             if task.status in (DownloadStatus.PAUSED, DownloadStatus.FAILED):
                 task.status = DownloadStatus.QUEUED
                 task.error_message = ""
-                if not task.segments:
+                if not task.segments and task.kind != "media":
                     task.segments = self._build_segments(task)
                 self._save_state(force=True)
                 self._notify()
@@ -597,7 +598,10 @@ class DownloadManager:
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 if total:
                     task.total_size = int(total)
-                task.downloaded_size = int(d.get("downloaded_bytes") or 0)
+                dl_now = int(d.get("downloaded_bytes") or 0)
+                if dl_now > 0 and task.error_message:
+                    task.error_message = ""
+                task.downloaded_size = dl_now
                 task.speed_bps = float(d.get("speed") or 0.0)
                 fname = d.get("filename")
                 if fname and task.filename in ("", "video"):
@@ -608,24 +612,63 @@ class DownloadManager:
                     self._save_state()
                     self._notify()
 
-        opts = build_ydl_options(task.save_dir, task.media_format, filename=task.filename)
-        opts["progress_hooks"] = [hook]
-        if self.limiter.rate > 0:
-            opts["ratelimit"] = self.limiter.rate
+        non_retryable = (
+            "private video",
+            "video unavailable",
+            "has been removed",
+            "copyright",
+            "unsupported url",
+        )
+        attempts = 0
+        max_retries = max(3, self.settings.max_retries)
 
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(task.url, download=True)
-                final_path = None
-                for rd in info.get("requested_downloads") or []:
-                    final_path = rd.get("filepath") or final_path
-                if final_path:
-                    task.filename = os.path.basename(final_path)
-                    if os.path.exists(final_path):
-                        task.total_size = os.path.getsize(final_path)
-                        task.downloaded_size = task.total_size
-            task.status = DownloadStatus.COMPLETED
-            task.completed_at = time.time()
+            while True:
+                before_bytes = task.downloaded_size
+                opts = build_ydl_options(task.save_dir, task.media_format, filename=task.filename)
+                opts["progress_hooks"] = [hook]
+                if self.limiter.rate > 0:
+                    opts["ratelimit"] = self.limiter.rate
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(task.url, download=True)
+                        final_path = None
+                        for rd in info.get("requested_downloads") or []:
+                            final_path = rd.get("filepath") or final_path
+                        if final_path:
+                            task.filename = os.path.basename(final_path)
+                            if os.path.exists(final_path):
+                                task.total_size = os.path.getsize(final_path)
+                                task.downloaded_size = task.total_size
+                    task.error_message = ""
+                    task.status = DownloadStatus.COMPLETED
+                    task.completed_at = time.time()
+                    break
+                except Exception as exc:
+                    if (
+                        runtime.stop_event.is_set()
+                        or runtime.cancel_requested
+                        or runtime.pause_requested
+                        or isinstance(exc, _Stop)
+                        or "_Stop" in repr(exc)
+                    ):
+                        raise
+                    low_msg = str(exc).lower()
+                    if any(tok in low_msg for tok in non_retryable):
+                        raise
+                    if task.downloaded_size > before_bytes:
+                        attempts = 0
+                    attempts += 1
+                    if attempts > max_retries:
+                        raise
+                    delay = min(15.0, self.retry_base_delay * (2 ** (attempts - 1)))
+                    task.speed_bps = 0.0
+                    task.error_message = (
+                        f"انقطع الاتصال — إعادة الاستئناف تلقائياً ({attempts}/{max_retries})..."
+                    )
+                    self._notify()
+                    if runtime.stop_event.wait(delay):
+                        raise _Stop()
         except Exception as exc:
             if runtime.cancel_requested:
                 self._cleanup_parts(task)
@@ -638,6 +681,7 @@ class DownloadManager:
                 task.error_message = msg.replace("ERROR: ", "")[:200]
         finally:
             task.speed_bps = 0.0
+            remove_dir_if_empty(os.path.join(task.save_dir, ".dm_parts"))
             with self._lock:
                 self._runtimes.pop(task.id, None)
             self._save_state(force=True)
@@ -776,6 +820,7 @@ class DownloadManager:
         if len(ordered) == 1:
             single_part = self._part_file_path(task, ordered[0].index)
             os.replace(single_part, dest_path)
+            remove_dir_if_empty(os.path.dirname(single_part))
             return
 
         with open(tmp_dest, "wb") as out_fh:

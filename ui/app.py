@@ -506,11 +506,13 @@ class DownloadCard(ctk.CTkFrame):
         total_str = format_bytes(task.total_size) if task.total_size > 0 else "غير معروف"
 
         if task.status == DownloadStatus.DOWNLOADING:
+            tail = "فيديو" if task.kind == "media" else f"{len(task.segments)} أجزاء"
+            retry_note = f"  •  {task.error_message}" if task.error_message else ""
             metrics = (
                 f"{dl_str} / {total_str} ({pct:.1f}%)  •  "
                 f"{format_speed(task.speed_bps)}  •  "
                 f"المتبقي: {format_eta(task.eta_seconds)}  •  "
-                f"{len(task.segments)} أجزاء"
+                f"{tail}{retry_note}"
             )
             self.toggle_btn.configure(text="إيقاف", state="normal", fg_color="#d97706")
         elif task.status == DownloadStatus.QUEUED:

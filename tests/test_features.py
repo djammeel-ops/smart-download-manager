@@ -258,5 +258,54 @@ class FilenameCompatibilityTests(unittest.TestCase):
                 self.assertIn("res:720", opts["format_sort"])
 
 
+class MediaAutoRetryAndCleanPartsTests(_Base):
+    def test_parts_dir_removed_after_download(self) -> None:
+        url = self._serve(_RangeTestHandler)
+        task = self.manager.add_download(url, num_segments=1)
+        self.assertTrue(self._wait_status(task.id, DownloadStatus.COMPLETED))
+        self.assertFalse(os.path.exists(os.path.join(self.save_dir, ".dm_parts")))
+
+    def test_media_task_auto_retries_transient_error(self) -> None:
+        from unittest.mock import patch
+        from downloader.models import DownloadTask
+
+        calls = [0]
+        out_file = os.path.join(self.save_dir, "clip.mp4")
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=True):
+                calls[0] += 1
+                if calls[0] < 3:
+                    raise ConnectionError("Read timed out")
+                with open(out_file, "wb") as fh:
+                    fh.write(b"ok-video")
+                return {"requested_downloads": [{"filepath": out_file}]}
+
+        task = DownloadTask(
+            url="https://www.youtube.com/watch?v=test123",
+            save_dir=self.save_dir,
+            filename="clip.mp4",
+            kind="media",
+            status=DownloadStatus.QUEUED,
+        )
+        with self.manager._lock:
+            self.manager._tasks[task.id] = task
+        with patch("yt_dlp.YoutubeDL", FakeYDL):
+            self.manager._schedule_queue()
+            self.assertTrue(self._wait_status(task.id, DownloadStatus.COMPLETED))
+        self.assertEqual(calls[0], 3)
+        self.assertEqual(task.error_message, "")
+        self.assertFalse(os.path.exists(os.path.join(self.save_dir, ".dm_parts")))
+
+
 if __name__ == "__main__":
     unittest.main()

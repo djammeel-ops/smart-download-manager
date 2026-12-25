@@ -233,3 +233,26 @@ def category_for(filename: str) -> str:
         if ext in extensions:
             return category
     return ""
+
+
+def ensure_hidden_dir(path: str) -> str:
+    """Create a directory and mark it hidden on Windows so temp folders don't clutter Downloads."""
+    os.makedirs(path, exist_ok=True)
+    if sys.platform == "win32":
+        try:
+            FILE_ATTRIBUTE_HIDDEN = 0x02
+            attrs = ctypes.windll.kernel32.GetFileAttributesW(path)
+            if attrs != -1 and not (attrs & FILE_ATTRIBUTE_HIDDEN):
+                ctypes.windll.kernel32.SetFileAttributesW(path, attrs | FILE_ATTRIBUTE_HIDDEN)
+        except Exception:
+            pass
+    return path
+
+
+def remove_dir_if_empty(path: str) -> None:
+    """Remove directory if it exists and contains no files."""
+    if os.path.isdir(path):
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
